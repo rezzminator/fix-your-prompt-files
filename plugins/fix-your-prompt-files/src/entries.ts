@@ -1,4 +1,4 @@
-import type { PromptEntry, PromptSide, PromptSideName } from '../contract';
+import type { PromptEntry, PromptPending, PromptSide, PromptSideName, PromptWritten } from '../contract';
 
 // The list every chat on the machine shares, one JSON file an entry: what an entry is, when a finding is one already
 // listed, and when an entry closes.
@@ -6,21 +6,29 @@ import type { PromptEntry, PromptSide, PromptSideName } from '../contract';
 /** Closed entries older than this leave the list, and only so many are kept at all. */
 const CLOSED_KEPT_MS = 30 * 24 * 3600 * 1000;
 export const ENTRIES_CAP = 500;
-/** Two quotes are of one order when this share of the shorter one's words stands in the other. */
-const SAME_SHARE = 0.5;
 
 /** What one tool call reports, its files looked up. */
 export type PromptFinding = Pick<PromptEntry, 'kind' | 'why' | 'sides' | 'agent'>;
 
 export const SIDE_NAMES: readonly PromptSideName[] = ['followed', 'ignored', 'wording'];
 
-const wordsOf = (side: PromptSide): Set<string> => new Set(`${side.isQuoted ? side.order : ''} ${side.change.old}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+/** A text's words alone: no case, punctuation or line breaks. */
+const wordsOf = (text: string): string => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
 
-function isSameSide(a: PromptSide | undefined, b: PromptSide | undefined): boolean {
+/** Two quotes of one order: the same words, or the one inside the other. */
+function isSameQuote(a: string, b: string): boolean {
+  const x = ` ${wordsOf(a)} `, y = ` ${wordsOf(b)} `;
+  return x.trim() !== '' && y.trim() !== '' && (x.includes(y) || y.includes(x));
+}
+
+/** The same file and the same order. Showing one conflict twice is better than writing one over another. A wording's
+ * `order` is the model's own account of a cost, so there the quoted old words tell it. */
+function isSameSide(a: PromptSide | undefined, b: PromptSide | undefined, kind: PromptEntry['kind']): boolean {
   if (a === undefined || b === undefined) return false;
-  if (a.path !== b.path) return false;
-  const x = wordsOf(a), y = wordsOf(b), least = Math.min(x.size, y.size);
-  return least > 0 && [...x].filter((word) => y.has(word)).length / least >= SAME_SHARE;
+  const file = a.real ?? a.path;
+  if (file !== (b.real ?? b.path)) return false;
+  if (file === undefined && wordsOf(a.source) !== wordsOf(b.source)) return false;
+  return kind === 'wording' && a.change.old !== '' && b.change.old !== '' ? isSameQuote(a.change.old, b.change.old) : isSameQuote(a.order, b.order);
 }
 
 /** The open entry a finding meets again, and whether the chat followed the other prompt this time. */
@@ -28,9 +36,9 @@ export function entryMet(entries: readonly PromptEntry[], finding: PromptFinding
   for (const entry of entries) {
     if (entry.state !== 'open' || entry.kind !== finding.kind) continue;
     const a = entry.sides, b = finding.sides;
-    if (finding.kind === 'wording') { if (isSameSide(a.wording, b.wording)) return { entry, isOther: false }; continue; }
-    if (isSameSide(a.followed, b.followed) && isSameSide(a.ignored, b.ignored)) return { entry, isOther: false };
-    if (isSameSide(a.followed, b.ignored) && isSameSide(a.ignored, b.followed)) return { entry, isOther: true };
+    if (finding.kind === 'wording') { if (isSameSide(a.wording, b.wording, 'wording')) return { entry, isOther: false }; continue; }
+    if (isSameSide(a.followed, b.followed, 'conflict') && isSameSide(a.ignored, b.ignored, 'conflict')) return { entry, isOther: false };
+    if (isSameSide(a.followed, b.ignored, 'conflict') && isSameSide(a.ignored, b.followed, 'conflict')) return { entry, isOther: true };
   }
   return undefined;
 }
@@ -65,7 +73,15 @@ export function entryIsGone(entry: PromptEntry, texts: PromptTexts): boolean {
 const isText = (value: unknown): value is string => typeof value === 'string';
 const isSide = (value: unknown): boolean => {
   const side = value as PromptSide | null;
-  return typeof side === 'object' && side !== null && isText(side.source) && isText(side.order) && (side.path === undefined || isText(side.path)) && isText(side.change?.old) && isText(side.change?.new);
+  return typeof side === 'object' && side !== null && isText(side.source) && isText(side.order) && [side.path, side.real, side.blocked].every((one) => one === undefined || isText(one)) && isText(side.change?.old) && isText(side.change?.new);
+};
+const isWritten = (value: unknown): boolean => {
+  const written = value as PromptWritten | null;
+  return typeof written === 'object' && written !== null && SIDE_NAMES.includes(written.side) && [written.real, written.old, written.new, written.before, written.after].every(isText) && [written.at, written.line, written.when].every(Number.isFinite);
+};
+const isPending = (value: unknown): boolean => {
+  const pending = value as PromptPending | null;
+  return typeof pending === 'object' && pending !== null && ['write', 'undo'].includes(pending.what) && isWritten(pending.written) && [pending.at, pending.when].every(Number.isFinite);
 };
 
 /** An entry off its file's text; undefined for a text this version does not know. */
@@ -77,6 +93,7 @@ export function entryParse(text: string): PromptEntry | undefined {
   if (typeof entry.sides !== 'object' || entry.sides === null || !['open', 'fixed', 'gone'].includes(entry.state)) return undefined;
   const wanted: PromptSideName[] = entry.kind === 'conflict' ? ['followed', 'ignored'] : entry.kind === 'wording' ? ['wording'] : [];
   if (wanted.length === 0 || !wanted.every((name) => isSide(entry.sides[name]))) return undefined;
+  if ((entry.written !== undefined && !isWritten(entry.written)) || (entry.pending !== undefined && !isPending(entry.pending))) return undefined;
   return [entry.first, entry.last, entry.times].every(Number.isFinite) && isText(entry.why) ? entry : undefined;
 }
 

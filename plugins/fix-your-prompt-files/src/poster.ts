@@ -2,7 +2,7 @@ import type { PromptCheck, PromptEntry } from '../contract';
 import { COLORS, crackWidth, headlineOf, type Headline } from './headline';
 import { rowWidth, type Row } from './node';
 import { isPluginCopy } from './prompt-files';
-import { face, groundOf, ON_INK, ON_YELLOW, slabRows, TURNED, writtenRows, type Ground, type SlabCut } from './slab';
+import { face, groundOf, ON_INK, ON_YELLOW, slabRows, TURNED, undoPress, writtenRows, type Ground, type SlabCut } from './slab';
 import { cutEnd, widthOf, wrap } from './text';
 
 // The poster above the prompt: PROMPT CONFLICT as tall as the room allows, a crack from it down between the order that
@@ -23,6 +23,8 @@ export type Poster = {
   strip: number;
   isMended: boolean;
   footer: Row;
+  /** What the last press came to, in rows above the footer when the footer has no room for all of it. */
+  said?: Row[];
 };
 
 export type PosterInput = {
@@ -76,9 +78,12 @@ const textWidth = (slab: number): number => Math.max(8, Math.min(TEXT_MOST, slab
 
 function footerRow(input: PosterInput, isMended: boolean, isBare: boolean): Row {
   const button = (label: string) => face(label, COLORS.ink, COLORS.yellow), quiet = (label: string) => face(label, COLORS.cream, COLORS.quiet);
-  const parts: Row = isMended
-    ? [{ spans: button(input.waiting > 1 ? 'next conflict' : 'done'), press: { does: 'dismiss', id: input.entry.id }, hotkey: 'x' }, { text: ' ' }, { spans: quiet('undo'), press: { does: 'undo', id: input.entry.id }, hotkey: 'u' }, { text: ' ' }, { spans: quiet('the list'), press: { does: 'list' }, hotkey: 'l' }]
+  const parts: Row[number][] = isMended
+    ? [{ spans: button(input.waiting > 1 ? 'next conflict' : 'done'), press: { does: 'dismiss', id: input.entry.id }, hotkey: 'x' }, { text: ' ' }, { spans: quiet('undo'), press: undoPress(input.entry), hotkey: 'u' }, { text: ' ' }, { spans: quiet('the list'), press: { does: 'list' }, hotkey: 'l' }]
     : [{ spans: button('dismiss'), press: { does: 'dismiss', id: input.entry.id }, hotkey: 'x' }, { text: ' ' }, isBare ? { spans: quiet('see the fixes'), press: { does: 'turn', id: input.entry.id, side: 'ignored' }, hotkey: 'a' } : { spans: quiet(`the list (${input.open} open)`), press: { does: 'list' }, hotkey: 'l' }];
+  // The smallest poster shows no reason why: the list's opened entry does.
+  const why: Row = !isMended && isBare ? [{ text: ' ' }, { spans: quiet('the list'), press: { does: 'open', id: input.entry.id }, hotkey: 'l' }] : [];
+  if (rowWidth([...parts, ...why]) <= input.columns) parts.push(...why);
   const room = input.columns - rowWidth(parts) - 2;
   const agent = input.entry.agent === undefined ? '' : `met by the ${input.entry.agent} agent · `, more = input.waiting > 1 ? `1 of ${input.waiting} · ` : '';
   const hint = input.said !== undefined ? input.said : [`${agent}${more}click, or ctrl+x tab and the letter`, `${agent}${more}click`].find((text) => widthOf(text) <= room) ?? `${agent}${more}`.replace(/ · $/, '');
@@ -87,8 +92,16 @@ function footerRow(input: PosterInput, isMended: boolean, isBare: boolean): Row 
 
 const bodyHeight = (slabs: readonly Slab[], isStacked: boolean): number => (isStacked ? slabs.reduce((sum, slab) => sum + slab.rows.length, 0) : Math.max(...slabs.map((slab) => slab.rows.length)));
 
+/** The poster; what the last press came to stands whole, in the footer or in rows of its own above it. */
 export function posterOf(input: PosterInput): Poster {
-  const { entry, columns } = input, isMended = entry.state === 'fixed' && entry.written !== undefined, isStacked = columns < SIDE_BY_SIDE;
+  const poster = drawnPoster(input), { said, columns } = input;
+  if (said === undefined || poster.footer.some((part) => 'text' in part && part.text === `  ${said}`)) return poster;
+  const lines = wrap(said, columns).slice(0, Math.max(1, input.rows - 4)), { said: _, ...rest } = input;
+  return { ...drawnPoster({ ...rest, rows: input.rows - lines.length }), said: lines.map((text): Row => [{ text, isBold: true }]) };
+}
+
+function drawnPoster(input: PosterInput): Poster {
+  const { entry, columns } = input, isMended = entry.state === 'fixed' && entry.written !== undefined && entry.moved !== true, isStacked = columns < SIDE_BY_SIDE;
   const title = isMended ? ' MENDED ' : ' PROMPT CONFLICT ';
   if (input.turned !== undefined && !isMended) return turnedPoster(input, input.turned);
   const slabsFor = (cut: SlabCut, split: number, strip: number, over: number): Slab[] => {
@@ -124,21 +137,24 @@ function turnedPoster(input: PosterInput, name: 'followed' | 'ignored'): Poster 
   const rows = slabRows({ entry, name, width: textWidth(columns), pathOf: input.pathOf, check: input.checks[checkKey(entry.id, name)] }, TURNED), act = rows.pop()!;
   // Written only under the whole change: one that does not fit here is left to the list, which scrolls.
   const isWhole = rows.length + 2 <= input.rows, shown = isWhole ? rows : [...rows.slice(0, Math.max(1, input.rows - 3)), [{ text: '… longer than this window: open the list', color: groundOf(name).dim }]];
-  const footer: Row = [
-    ...(isWhole ? act.map((part) => ('press' in part ? { ...part, spans: button(part.spans.map((span) => span.text).join('').trim()), hotkey: 'a' } : part)) : [{ spans: button('the list'), press: { does: 'open' as const, id: entry.id }, hotkey: 'l' }]), { text: ' ' },
-    { spans: quiet(other === 'followed' ? 'or change the followed file' : 'or change the ignored file'), press: { does: 'turn', id: entry.id, side: other }, hotkey: 'b' }, { text: ' ' }, { spans: quiet('back'), press: { does: 'back', id: entry.id }, hotkey: 'x' },
+  const footerAs = (isShort: boolean): Row => [
+    ...(isWhole ? act.map((part) => ('press' in part ? { ...part, spans: button(isShort && part.press.does === 'write' ? 'write' : part.spans.map((span) => span.text).join('').trim()), hotkey: 'a' } : part)) : [{ spans: button('the list'), press: { does: 'open' as const, id: entry.id }, hotkey: 'l' }]), { text: ' ' },
+    { spans: quiet(isShort ? 'other file' : other === 'followed' ? 'or change the followed file' : 'or change the ignored file'), press: { does: 'turn', id: entry.id, side: other }, hotkey: 'b' }, { text: ' ' }, { spans: quiet('back'), press: { does: 'back', id: entry.id }, hotkey: 'x' },
   ];
-  const room = columns - rowWidth(footer) - 2;
+  const footer = rowWidth(footerAs(false)) <= columns ? footerAs(false) : footerAs(true), room = columns - rowWidth(footer) - 2;
   return { columns, title: ' PROMPT CONFLICT ', slabs: [{ width: columns, ground: groundOf(name), rows: shown }], height: shown.length, isStacked: true, strip: 0, isMended: false, footer: input.said === undefined || room < 4 ? footer : [...footer, { text: `  ${cutEnd(input.said, room)}`, isBold: true }] };
 }
 
 function mendedSlabs(input: PosterInput, cut: SlabCut, left: number, right: number, over: number): Slab[] {
   const { entry } = input, width = textWidth(right), written = entry.written!, say = (text: string, isBold = false): Row[] => wrap(text, width).map((line): Row => [{ text: line, color: ON_YELLOW.text, isBold }]);
+  const told = [...say('Claude is told.', true), ...say('New chats load it.')];
+  // Stacked, the second slab's rows stand between the change and the footer's undo: counted, and left out where the room is too short for both.
+  const isStacked = input.columns < SIDE_BY_SIDE, isTold = !isStacked || input.rows - over - 2 - told.length >= 3, below = isStacked && isTold ? told.length : 0;
   // The left slab's own rows are never cut for this warning: a change that will not last must say so.
   const warning = isPluginCopy(written.real) ? wrap('A plugin’s installed copy: its next update writes over this.', textWidth(left)).map((line): Row => [{ text: line, color: ON_YELLOW.text, isBold: true }]) : [];
   return [
-    { width: left, ground: ON_YELLOW, rows: [...writtenRows(entry, textWidth(left), input.pathOf, { isAiry: cut.isAiry, changeRows: cut.isWhole ? Infinity : Math.max(2, input.rows - over - 2 - warning.length) }), ...warning] },
-    { width: right, ground: ON_YELLOW, rows: [...say('Claude is told.', true), ...say('New chats load it.')] },
+    { width: left, ground: ON_YELLOW, rows: [...writtenRows(entry, textWidth(left), input.pathOf, { isAiry: cut.isAiry, changeRows: cut.isWhole ? Infinity : Math.max(2, input.rows - over - 2 - warning.length - below) }), ...warning] },
+    ...(isTold ? [{ width: right, ground: ON_YELLOW, rows: told }] : []),
   ];
 }
 

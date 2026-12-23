@@ -6,11 +6,16 @@ export type PromptPlaces = {
   home?: string;
   /** The configuration directory: CLAUDE_CONFIG_DIR, or ~/.claude. */
   config?: string;
-  /** Installed plugins: name, and the folder each is in. */
-  plugins: readonly { name: string; dir: string }[];
+  /** The plugin installs this chat can have loaded. */
+  plugins: readonly PromptPlugin[];
   /** Files this session is known to have loaded. */
   loaded: readonly string[];
 };
+export type PromptPlugin = { name: string; dir: string; /** Another install of the same name differs. */ isDoubtful?: true };
+
+/** The files a source can mean. A path means those files or none; a name may also mean a loaded file, but only one that
+ * holds the whole quoted order (`fallback`). */
+export type PromptCandidates = { isPath: boolean; files: string[]; fallback: string[] };
 
 const join = (dir: string, rest: string): string => `${dir.replace(/\/+$/, '')}/${rest}`;
 
@@ -19,6 +24,17 @@ export function foldersUp(cwd: string): string[] {
   const parts = cwd.split('/').filter((part) => part !== ''), out: string[] = [];
   for (let n = parts.length; n >= 0; n -= 1) out.push(`/${parts.slice(0, n).join('/')}`);
   return out;
+}
+
+/** An absolute path without `.`, `..` and doubled slashes. */
+function plainPath(path: string): string {
+  if (!path.startsWith('/')) return path;
+  const out: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '..') out.pop();
+    else if (part !== '' && part !== '.') out.push(part);
+  }
+  return `/${out.join('/')}`;
 }
 
 function pathOf(source: string, places: PromptPlaces): string | undefined {
@@ -36,45 +52,72 @@ function namesIn(source: string): string[] {
   return [...new Set(words.filter((word) => !plain.has(word.toLowerCase())))].slice(0, 4);
 }
 
+/** The scope a description asks for: the project's file, or the person's own. */
+function scopesIn(source: string): Set<'user' | 'project'> {
+  const found = new Set<'user' | 'project'>();
+  for (const word of source.toLowerCase().split(/\s+/)) {
+    const scope = /^\(?(user|global|project)(?:-level|-scope|-wide)?(?:'s|’s)?[),.:]?$/.exec(word)?.[1];
+    if (scope !== undefined) found.add(scope === 'project' ? 'project' : 'user');
+  }
+  return found;
+}
+
 /** Every file `source` can mean, likeliest first, none twice. */
-export function promptFileCandidates(source: string, places: PromptPlaces): string[] {
+export function promptFileCandidates(source: string, places: PromptPlaces): PromptCandidates {
   const text = source.trim().replace(/^["'`]+|["'`]+$/g, ''), out: string[] = [];
   const whole = pathOf(text, places);
   if (whole !== undefined) out.push(whole);
-  const paths = pathsIn(text);
-  for (const path of paths) out.push(pathOf(path, places) ?? join(places.cwd, path.replace(/^\.\//, '')));
-  const roots = foldersUp(places.cwd);
-  for (const name of whole !== undefined ? [] : namesIn(text)) {
+  for (const found of pathsIn(text)) {
+    const path = found.replace(/\.+$/, '');
+    if (PROMPT_PATH.test(path)) out.push(pathOf(path, places) ?? join(places.cwd, path));
+  }
+  if (out.length > 0) return { isPath: true, files: [...new Set(out.map(plainPath))], fallback: [] };
+  const scopes = scopesIn(text);
+  // Both asked for at once tells nothing apart.
+  if (scopes.size > 1) return { isPath: false, files: [], fallback: [] };
+  const isUser = scopes.has('user'), isProject = scopes.has('project');
+  const isOwn = (path: string): boolean => places.config !== undefined && path.startsWith(`${places.config}/`);
+  const isWanted = (path: string): boolean => (isUser ? isOwn(path) : !isProject || !isOwn(path));
+  const roots = isUser ? [] : foldersUp(places.cwd), config = isProject ? undefined : places.config;
+  for (const name of namesIn(text)) {
     const bare = name.replace(/\.md$/i, ''), nested = bare.replaceAll(':', '/');
     if (/^CLAUDE(\.local)?$/i.test(bare)) {
-      for (const root of roots) out.push(join(root, `${bare}.md`), join(root, `.claude/${bare}.md`));
-      if (places.config !== undefined) out.push(join(places.config, 'CLAUDE.md'));
+      for (const root of roots) out.push(...[join(root, `${bare}.md`), join(root, `.claude/${bare}.md`)].filter(isWanted));
+      if (config !== undefined) out.push(join(config, 'CLAUDE.md'));
       continue;
     }
     const [plugin, ...rest] = bare.split(':');
     for (const owner of places.plugins) {
       if (owner.name === plugin && rest.length > 0) out.push(...kindsOf(owner.dir, rest.join('/')));
     }
-    for (const root of roots) out.push(...kindsOf(join(root, '.claude'), nested));
-    if (places.config !== undefined) out.push(...kindsOf(places.config, nested));
-    for (const owner of places.plugins) if (rest.length === 0) out.push(...kindsOf(owner.dir, bare));
-    out.push(...places.loaded.filter((path) => path.split('/').at(-1)!.replace(/\.md$/i, '') === bare));
+    for (const root of roots) out.push(...kindsOf(join(root, '.claude'), nested).filter(isWanted));
+    if (config !== undefined) out.push(...kindsOf(config, nested));
+    for (const owner of places.plugins) if (rest.length === 0 && scopes.size === 0) out.push(...kindsOf(owner.dir, bare));
+    out.push(...places.loaded.filter((path) => path.split('/').at(-1)!.replace(/\.md$/i, '') === bare && isWanted(path)));
   }
-  return [...new Set([...out, ...places.loaded])];
+  return { isPath: false, files: [...new Set(out.map(plainPath))], fallback: [...new Set(places.loaded.filter(isWanted))] };
 }
+
+const PROMPT_PATH = /\.(md|mdc|markdown|txt)$/i;
 
 const kindsOf = (dir: string, name: string): string[] => [`commands/${name}.md`, `skills/${name}/SKILL.md`, `agents/${name}.md`, `rules/${name}.md`].map((rest) => join(dir, rest));
 
-/** The installed plugins, off the configuration directory's own record; empty when the record has another shape. */
-export function pluginsInstalled(record: string): { name: string; dir: string }[] {
-  const parsed = JSON.parse(record) as { plugins?: Record<string, unknown> } | null, out: { name: string; dir: string }[] = [];
+type Install = { installPath?: unknown; scope?: unknown; projectPath?: unknown } | null;
+
+/** The installs this chat can have loaded, off the configuration directory's own record: a project's or a local one only
+ * inside its project. Two of one name in different folders are both doubtful. Empty when the record has another shape. */
+export function pluginsInstalled(record: string, cwd: string): PromptPlugin[] {
+  const parsed = JSON.parse(record) as { plugins?: Record<string, unknown> } | null, dirs = new Map<string, Set<string>>();
   for (const [key, installs] of Object.entries(parsed?.plugins ?? {})) {
-    for (const install of Array.isArray(installs) ? installs : [installs]) {
-      const dir = (install as { installPath?: unknown } | null)?.installPath;
-      if (typeof dir === 'string') out.push({ name: key.split('@')[0]!, dir });
+    for (const install of (Array.isArray(installs) ? installs : [installs]) as Install[]) {
+      const dir = install?.installPath, root = install?.projectPath;
+      const isHere = (install?.scope !== 'project' && install?.scope !== 'local') || (typeof root === 'string' && `${cwd}/`.startsWith(`${root.replace(/\/+$/, '')}/`));
+      if (typeof dir !== 'string' || !isHere) continue;
+      const name = key.split('@')[0]!;
+      dirs.set(name, (dirs.get(name) ?? new Set()).add(dir));
     }
   }
-  return out;
+  return [...dirs].flatMap(([name, found]) => [...found].map((dir): PromptPlugin => ({ name, dir, ...(found.size > 1 ? { isDoubtful: true as const } : {}) })));
 }
 
 /** Whether the file belongs to an installed plugin, whose next update writes over it. */

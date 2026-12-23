@@ -13,6 +13,10 @@ export type PromptSide = {
   isQuoted: boolean;
   /** The change's old words stand in the file, so their disappearance closes the entry. */
   isOldFound: boolean;
+  /** Where `path` leads through every link: what two names of one file share. */
+  real?: string;
+  /** Why no press may write this side, whatever the file holds. */
+  blocked?: string;
   change: PromptChange;
 };
 
@@ -31,6 +35,15 @@ export type PromptWritten = {
   after: string;
   at: number;
   line: number;
+  when: number;
+};
+
+/** A write under way, saved before the prompt file is touched; the file's bytes from before stand beside the entry. */
+export type PromptPending = {
+  what: 'write' | 'undo';
+  written: PromptWritten;
+  /** Where the words being replaced begin in the bytes from before. */
+  at: number;
   when: number;
 };
 
@@ -54,6 +67,9 @@ export type PromptEntry = {
   agent?: string;
   state: 'open' | 'fixed' | 'gone';
   written?: PromptWritten;
+  pending?: PromptPending;
+  /** Fixed, but the written words no longer stand as they were written. */
+  moved?: true;
 };
 
 /** Whether a side's change can be written now, and why not. */
@@ -80,6 +96,8 @@ declare module 'claude-code' {
       turned: { id: string; side: PromptSideName } | null;
       /** The entry open in the pane. */
       open: string | null;
+      /** How many list entries could not be read. */
+      unread: number;
       /** What the last press came to, by entry. */
       said: Record<string, string>;
       /** The entry each flag call filed, by tool_use_id, for its card in the transcript. */

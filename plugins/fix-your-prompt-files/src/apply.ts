@@ -1,0 +1,233 @@
+import type { PromptCheck, PromptEntry, PromptPending, PromptSide, PromptSideName, PromptWritten } from '../contract';
+import { changeApplied, changePlace, changeUndone, changeWritten, isPromptFile, writtenState, type PromptPlace } from './change';
+import { holdsQuote } from './entries';
+import type { Drawn } from './node';
+import { backupPath, entryChange, entryRead, isMissing, message, type Files } from './store';
+
+// What a press does to a prompt file, in this order: the file's bytes from before and a pending record are saved, the
+// file is written and read back, the entry is marked. A write that fails puts the bytes back; a chat that dies on the way
+// leaves the pending record for the next sweep, which settles it by what the file holds.
+
+/** Text a file is read for; a prompt file is far smaller. */
+export const READ_CAP = 2 * 1024 * 1024;
+/** A pending record this young may be another chat's write under way. */
+export const SETTLE_AFTER_MS = 60_000;
+const CHANGED = 'It changed since it was drawn: look at it as it stands now, then press again.';
+
+export type Report = (level: 'info' | 'warning' | 'error', event: string, text: string, error?: unknown) => void;
+
+const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+const isSame = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
+/** What a write cut short leaves. */
+const isCutShort = (part: Uint8Array, whole: Uint8Array): boolean => part.length < whole.length && part.every((byte, i) => byte === whole[i]);
+
+/** The text that gives back these very bytes, a byte order mark included; undefined for bytes that are not UTF-8. */
+function textOf(bytes: Uint8Array): string | undefined {
+  const text = new TextDecoder().decode(bytes);
+  return [text, `\ufeff${text}`].find((form) => isSame(encode(form), bytes));
+}
+
+type Ready = { isReady: true; line: number; real: string; place: PromptPlace; text: string; version: number };
+
+/** Whether a side's change can be written now: read afresh, never off an older look. */
+export async function changeCheck(files: Files, side: PromptSide, shown: (path: string) => string): Promise<Ready | Extract<PromptCheck, { isReady: false }>> {
+  const no = (why: string) => ({ isReady: false as const, why });
+  if (side.blocked !== undefined) return no(side.blocked);
+  if (side.path === undefined) return no(`no file found for “${side.source}”`);
+  if (!isPromptFile(side.path)) return no('it is not a text file of prompts (.md, .mdc, .txt)');
+  try {
+    const at = await files.stat(side.path, { resolve: true });
+    if (at.kind !== 'file' || at.realPath === undefined || at.size > READ_CAP) return no('the file cannot be opened');
+    if (!isPromptFile(at.realPath)) return no('its link leads to a file that is not a prompt');
+    const { version } = await files.stat(at.realPath);
+    if (version === undefined) return no('the file cannot be written safely here');
+    const text = textOf(await files.readBytes(at.realPath));
+    if (text === undefined) return no('the file is not UTF-8 text');
+    const place = changePlace(text, side.change);
+    if ('at' in place) return { isReady: true, line: place.line, real: at.realPath, place, text, version };
+    return no(holdsQuote(text, side.order) || holdsQuote(text, side.change.old) ? place.why : `its words were not found in ${shown(side.path)}`);
+  } catch (error) {
+    return no(isMissing(error) ? 'the file is gone' : `the file cannot be read (${message(error)})`);
+  }
+}
+
+/** The entry once its write or undo landed. */
+function landed(entry: PromptEntry, pending: PromptPending): PromptEntry {
+  const { pending: _, moved: __, ...rest } = entry;
+  if (pending.what === 'write') return { ...rest, state: 'fixed', isSeen: true, last: pending.when, written: pending.written };
+  const { written: ___, ...open } = rest;
+  return { ...open, state: 'open', last: pending.when };
+}
+
+function cleared(entry: PromptEntry): PromptEntry {
+  const { pending: _, ...rest } = entry;
+  return rest;
+}
+
+const isOf = (entry: PromptEntry | undefined, pending: PromptPending): boolean => entry?.pending?.when === pending.when && entry.pending.what === pending.what;
+
+/** Saves what became of a pending record; the entry as it stands for this chat, saved or not. */
+async function close(files: Files, dir: string, entry: PromptEntry, pending: PromptPending, isLanded: boolean): Promise<{ entry: PromptEntry; error?: unknown }> {
+  const to = isLanded ? landed : cleared;
+  try {
+    // A landed write is marked whatever another chat made of the record meanwhile; a dropped one only drops its own.
+    return { entry: (await entryChange(files, dir, entry.id, (disk) => (isOf(disk, pending) || isLanded ? to(disk ?? entry, pending) : undefined))) ?? to(entry, pending) };
+  } catch (error) {
+    return { entry: to(entry, pending), error };
+  }
+}
+
+/** The bytes from before, put back over a failed write; an edit that is not that write's own is left alone. */
+async function restore(files: Files, real: string, original: Uint8Array, intended: Uint8Array): Promise<'restored' | 'left' | 'failed'> {
+  try {
+    const { version } = await files.stat(real), now = await files.readBytes(real);
+    if (isSame(now, original)) return 'restored';
+    if (!isSame(now, intended) && !isCutShort(now, intended)) return 'left';
+    if (version === undefined || !(await files.writeIf(real, original, version))) return 'left';
+    return isSame(await files.readBytes(real), original) ? 'restored' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
+/**
+ * Settles a pending record by what the file holds: the intended bytes land it, the bytes from before drop it, a part of
+ * the intended ones is put back. `isSaved` false: the list could not take the outcome, `entry` still says it.
+ */
+export async function entrySettle(files: Files, dir: string, entry: PromptEntry, now: number, report: Report): Promise<{ entry: PromptEntry; isSaved: boolean }> {
+  const pending = entry.pending!, { written } = pending, backup = backupPath(dir, entry.id), stays = { entry, isSaved: true };
+  let original: Uint8Array, current: Uint8Array;
+  try { original = await files.readBytes(backup); current = await files.readBytes(written.real); }
+  catch (error) {
+    report('error', 'pending-unsettled', `a change to ${written.real} was left half done and cannot be checked; its original is saved at ${backup}`, error);
+    return stays;
+  }
+  const before = textOf(original), [from, to] = pending.what === 'write' ? [written.old, written.new] : [written.new, written.old];
+  if (before === undefined) return stays;
+  const intended = encode(before.slice(0, pending.at) + to + before.slice(pending.at + from.length));
+  const done = async (isLanded: boolean) => {
+    const out = await close(files, dir, entry, pending, isLanded);
+    if (out.error !== undefined) report('warning', 'pending-unsaved', `what became of a change to ${written.real} could not be saved`, out.error);
+    return { entry: out.entry, isSaved: out.error === undefined };
+  };
+  if (isSame(current, intended)) return done(true);
+  if (now - pending.when < SETTLE_AFTER_MS) return stays;
+  if (isSame(current, original)) return done(false);
+  if (isCutShort(current, intended)) {
+    if ((await restore(files, written.real, original, intended)) === 'restored') return done(false);
+    report('error', 'restore-failed', `${written.real} may be cut short and could not be put back; its original is saved at ${backup}`);
+    return stays;
+  }
+  const state = writtenState(textOf(current) ?? '', written);
+  report('warning', 'pending-edited', `${written.real} was edited while a change to it was half done; its earlier bytes are at ${backup}`);
+  return done(state === (pending.what === 'write' ? 'stands' : 'back'));
+}
+
+export type PressAsk = { id: string; drawn?: Drawn; now: number; shown: (path: string) => string } & ({ what: 'write'; side: PromptSideName } | { what: 'undo' });
+export type PressAnswer = {
+  /** What the person reads; absent after a write that needs no word. */
+  said?: string;
+  /** The entry as it stands now. */
+  entry?: PromptEntry;
+  /** Set when the prompt file was changed: what the chat is told. */
+  changed?: { path: string; before: string; after: string };
+};
+
+type Plan = { real: string; text: string; version: number; next: string; at: number; written: PromptWritten };
+
+const differs = (drawn: Drawn | undefined, now: Drawn): boolean => drawn !== undefined && (drawn.path !== now.path || drawn.old !== now.old || drawn.new !== now.new);
+
+async function writePlan(files: Files, entry: PromptEntry, ask: PressAsk & { what: 'write' }): Promise<Plan | { why: string } | { said: string }> {
+  const side = entry.sides[ask.side];
+  if (entry.state !== 'open' || side === undefined) return { why: 'this entry is closed already' };
+  if (differs(ask.drawn, { path: side.path ?? '', old: side.change.old, new: side.change.new })) return { said: CHANGED };
+  const check = await changeCheck(files, side, ask.shown);
+  if (!check.isReady) return { why: check.why };
+  const { real, text, version, place } = check;
+  return { real, text, version, at: place.at, next: changeApplied(text, place), written: changeWritten(text, place, { side: ask.side, real, when: ask.now }) };
+}
+
+async function undoPlan(files: Files, entry: PromptEntry, ask: PressAsk): Promise<Plan | { why: string } | { said: string }> {
+  const { written } = entry;
+  if (entry.state !== 'fixed' || written === undefined) return { said: 'Nothing to undo.' };
+  if (differs(ask.drawn, { path: written.real, old: written.old, new: written.new })) return { said: CHANGED };
+  if (!isPromptFile(written.real)) return { why: 'it is not a text file of prompts (.md, .mdc, .txt)' };
+  try {
+    const at = await files.stat(written.real, { resolve: true });
+    if (at.kind !== 'file' || at.realPath !== written.real) return { why: 'the written file is a link or a folder now' };
+    const { version } = await files.stat(written.real), text = textOf(await files.readBytes(written.real));
+    if (version === undefined) return { why: 'the file cannot be written safely here' };
+    if (text === undefined) return { why: 'the file is not UTF-8 text any more' };
+    const back = changeUndone(text, written);
+    return 'why' in back ? back : { real: written.real, text, version, at: back.at, next: back.text, written };
+  } catch (error) {
+    return { why: isMissing(error) ? 'the file is gone' : `the file cannot be read (${message(error)})` };
+  }
+}
+
+/** One press on a write or an undo button. */
+export async function pressApply(files: Files, dir: string, ask: PressAsk, report: Report): Promise<PressAnswer> {
+  const isWrite = ask.what === 'write', verb = isWrite ? 'Not written' : 'Not undone';
+  let entry = (await entryRead(files, dir, ask.id)).entry;
+  if (entry === undefined) return { said: isWrite ? 'Not written: this entry is closed already.' : 'Nothing to undo.' };
+  const no = (why: string): PressAnswer => ({ said: `${verb}: ${why}.`, ...(entry === undefined ? {} : { entry }) });
+  // A settled record the list would not take stands for the one on disk.
+  let held: { pending: PromptPending; entry: PromptEntry } | undefined;
+  if (entry.pending !== undefined) {
+    const pending = entry.pending, settled = await entrySettle(files, dir, entry, ask.now, report);
+    entry = settled.entry;
+    if (entry.pending !== undefined) return no('an earlier write to it is not settled yet; try again in a minute');
+    if (!settled.isSaved) held = { pending, entry };
+  }
+  const plan = ask.what === 'write' ? await writePlan(files, entry, ask) : await undoPlan(files, entry, ask);
+  if ('said' in plan) return { said: plan.said, entry };
+  if ('why' in plan) return no(plan.why);
+
+  const original = encode(plan.text), intended = encode(plan.next), backup = backupPath(dir, ask.id);
+  try {
+    await files.write(backup, original);
+    if (!isSame(await files.readBytes(backup), original)) throw new Error('it does not read back');
+  } catch (error) {
+    return no(`the original could not be saved first, so nothing was touched (${message(error)})`);
+  }
+  const pending: PromptPending = { what: ask.what, written: plan.written, at: plan.at, when: ask.now };
+  let isClaimed = false;
+  try {
+    const stands = await entryChange(files, dir, ask.id, (disk) => {
+      const base = held !== undefined && isOf(disk, held.pending) ? held.entry : disk;
+      const side = ask.what === 'write' ? base?.sides[ask.side] : undefined;
+      isClaimed = base !== undefined && base.pending === undefined && base.state === (isWrite ? 'open' : 'fixed')
+        && (ask.what === 'write' ? side !== undefined && !differs(ask.drawn, { path: side.path ?? '', old: side.change.old, new: side.change.new }) : base.written?.when === plan.written.when);
+      return isClaimed ? { ...base!, pending } : undefined;
+    });
+    if (!isClaimed) return { said: CHANGED, ...(stands === undefined ? {} : { entry: stands }) };
+    entry = stands!;
+  } catch (error) {
+    return no(`the list could not be saved, so nothing was touched (${message(error)})`);
+  }
+
+  try {
+    if (!(await files.writeIf(plan.real, intended, plan.version))) {
+      entry = (await close(files, dir, entry, pending, false)).entry;
+      return no('the file changed just now. Press again');
+    }
+    if (!isSame(await files.readBytes(plan.real), intended)) throw new Error('it does not read back as written');
+  } catch (error) {
+    report('error', 'write-failed', `writing ${plan.real} failed`, error);
+    const how = await restore(files, plan.real, original, intended);
+    if (how === 'restored') {
+      entry = (await close(files, dir, entry, pending, false)).entry;
+      return no(`the write failed (${message(error)}) and the file is as it was`);
+    }
+    return { said: `The write failed (${message(error)}) and ${how === 'left' ? 'the file has changed since, so it was left alone' : 'the file could not be put back'}. Its original is saved at ${backup}`, entry };
+  }
+
+  const out = await close(files, dir, entry, pending, true);
+  const side = plan.written.side, path = out.entry.sides[side]?.path ?? plan.real;
+  const changed = { path, before: isWrite ? plan.written.old : plan.written.new, after: isWrite ? plan.written.new : plan.written.old };
+  if (out.error !== undefined) {
+    report('error', 'mark-failed', `${plan.real} was changed but the list could not be saved`, out.error);
+    return { said: `The file WAS changed, but the list could not be saved (${message(out.error)}). Undo still works; the original is at ${backup}`, entry: out.entry, changed };
+  }
+  return { ...(isWrite ? {} : { said: 'Undone: the file reads as it did before.' }), entry: out.entry, changed };
+}

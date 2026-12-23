@@ -16,7 +16,7 @@
 2. **A fix on each side.** Claude chose right? Change the ignored file. You wanted the other one? Change the followed file. The exact words that go and come stand above the button.
 3. **MENDED.** One press writes the change, one more press takes it back.
 4. **A card in the transcript** where Claude met the conflict; it says whether it is fixed by now.
-5. **One quiet line** when the same conflict turns up again, in any chat.
+5. **One quiet line** when a conflict you dismissed or fixed turns up again, in any chat. Until then each new chat that meets it shows the poster again.
 6. **Better words, quietly.** A prompt that left Claude to guess, was out of date or cost steps for nothing gets one line and a suggestion, never a poster.
 
 <img src="assets/mended.png" alt="The same poster in one piece, a stitched seam where the crack was: MENDED, the file and line written, the old and the new words" width="900">
@@ -25,7 +25,7 @@
 
 ```text
 /plugin marketplace add rezzminator/fix-your-prompt-files
-/plugin install fix-your-prompt-files@professor
+/plugin install fix-your-prompt-files@fix-your-prompt-files
 ```
 
 Then start a new chat. Nothing to set up.
@@ -42,14 +42,16 @@ Click a button, or press `ctrl+x` `tab` and then its letter; `esc` goes back to 
 | `u` | Undo a change just written |
 | `l` | Open the list |
 
-`/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file.
+`/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file, and a fix opens again if the old words come back. The list says how many entries it could not read.
 
 ## What a press does to your file
 
 - Nothing is ever written without your press, and the whole change is on screen first.
 - It writes only where the quoted old words stand exactly once in the file, and only to a `.md`, `.mdc`, `.markdown` or `.txt` file. Otherwise it says why it cannot, and shows you the words to change by hand.
+- A file Claude named by its path is that file or none: no other file is written in its place.
+- A press writes exactly what you saw. If the entry or the file changed since, nothing is written and it asks you to press again.
+- Before the file is touched, its bytes are saved beside the list entry (`{id}.backup`). A write that fails puts them back; if that fails too, the message names the saved file. A chat that dies half way leaves it for the next one to settle.
 - A symbolic link stays a link: the file it leads to is changed.
-- If the file changed in the same moment, nothing is written and it asks you to press again.
 - Undo puts the old words back and keeps every later edit elsewhere in the file. If the text right around the change has moved on, it refuses.
 - The chat is told what now stands in the file. Other open chats read it when they next load the file.
 
@@ -63,7 +65,7 @@ Two tool descriptions, about 1,300 tokens, sent in the tool list. They never cha
 
 ## Privacy
 
-No network call, no telemetry. The list is one small JSON file per entry in `~/.local/state/fix-your-prompt-files/list` (the `listDir` setting moves it), and it holds the quoted sentences of your prompt files. A log of what the plugin did stays beside it.
+No network call, no telemetry. The list is one small JSON file per entry in `~/.local/state/fix-your-prompt-files/list` (the `listDir` setting moves it), and it holds the quoted sentences of your prompt files. After a press it also holds a full copy of the changed file, removed with the entry. `listDir` must be an absolute path or start with `~`; anything else is refused and the default is used. A log of what the plugin did stays beside it.
 
 ## What it cannot do
 

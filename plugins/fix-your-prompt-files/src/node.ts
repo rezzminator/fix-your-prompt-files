@@ -5,11 +5,15 @@ import { widthOf } from './text';
 
 /** What a press does; the hooks module runs it. */
 export type Press =
-  | { does: 'write'; id: string; side: PromptSideName }
+  | { does: 'write'; id: string; side: PromptSideName; drawn?: Drawn }
   | { does: 'turn'; id: string; side: PromptSideName }
   | { does: 'copy'; id: string; side: PromptSideName }
-  | { does: 'undo' | 'dismiss' | 'open' | 'fold' | 'hush' | 'back'; id: string }
+  | { does: 'undo'; id: string; drawn?: Drawn }
+  | { does: 'dismiss' | 'open' | 'fold' | 'hush' | 'back'; id: string }
   | { does: 'list' };
+
+/** What a press that changes a file had on screen: the file and the words. Nothing else may be written by it. */
+export type Drawn = { path: string; old: string; new: string };
 
 export type Span = { text: string; color?: string; ground?: string; isBold?: boolean; isDim?: boolean };
 export type PressPart = { spans: Span[]; press: Press; hotkey?: string };
@@ -20,4 +24,4 @@ export const isPress = (part: Span | PressPart): part is PressPart => 'press' in
 /** Cells a row takes; a button with a key is drawn behind `a: `. */
 export const rowWidth = (row: Row): number => row.reduce((sum, part) => sum + (isPress(part) ? part.spans.reduce((n, span) => n + widthOf(span.text), part.hotkey === undefined ? 0 : 3) : widthOf(part.text)), 0);
 /** A press's address within one drawing. */
-export const pressKey = (press: Press): string => Object.values(press).join('/');
+export const pressKey = (press: Press): string => Object.entries(press).filter(([key]) => key !== 'drawn').map(([, value]) => value).join('/');

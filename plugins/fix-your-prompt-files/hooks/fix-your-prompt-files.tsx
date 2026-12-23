@@ -1,14 +1,16 @@
 import { atom, read, update } from 'claude-code';
 import type { EngineInterface, Register, RenderElement, UiPressArgument } from 'claude-code';
 import type { PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
-import { changeApplied, changePlace, changeUndone, changeWritten, isPromptFile, type PromptPlace } from '../src/change';
-import { entriesSorted, entriesStale, entryAgain, entryIsGone, entryMet, entryNew, entryParse, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
+import { changeCheck, pressApply, type PressAsk, type Report } from '../src/apply';
+import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
 import { crackPixels, headlinePixels, pixelRuns, type PixelRun } from '../src/headline';
 import { cardRows, listParts, listText, quietRow, quietText } from '../src/list';
-import { isPress, pressKey, rowWidth, type Press, type Row } from '../src/node';
+import { isPress, pressKey, type Press, type Row } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
 import { checkKey, crackFrom, posterOf, titleGrounds, type Slab } from '../src/poster';
-import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces } from '../src/prompt-files';
+import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
+import { entryChange, isMissing, message, type Files } from '../src/store';
+import { listSweep, promptText } from '../src/sweep';
 import { agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, IMPROVE_ANSWER, IMPROVE_TOOL, LOOK_LINE, TOOLS } from '../src/tools';
 import { VERSION } from '../src/version';
 
@@ -22,8 +24,6 @@ const PANE = 'prompt-files';
 const PANE_TITLE = 'Prompt files';
 const COMMAND = 'prompt-files';
 const DEFAULT_LIST_DIR = '~/.local/state/fix-your-prompt-files/list';
-/** Text a file is read for; a prompt file is far smaller. */
-const READ_CAP = 2 * 1024 * 1024;
 /** Quiet lines on screen at once. */
 const QUIET_MOST = 3;
 const FALLBACK_COLUMNS = 100;
@@ -37,6 +37,7 @@ const CHECKS = atom({ plugin: 'fix-your-prompt-files', key: 'checks' } as const,
 const ARRIVED = atom({ plugin: 'fix-your-prompt-files', key: 'arrived' } as const, [] as string[]);
 const TURNED = atom({ plugin: 'fix-your-prompt-files', key: 'turned' } as const, null as { id: string; side: PromptSideName } | null);
 const OPEN = atom({ plugin: 'fix-your-prompt-files', key: 'open' } as const, null as string | null);
+const UNREAD = atom({ plugin: 'fix-your-prompt-files', key: 'unread' } as const, 0);
 const SAID = atom({ plugin: 'fix-your-prompt-files', key: 'said' } as const, {} as Record<string, string>);
 const CALLS = atom({ plugin: 'fix-your-prompt-files', key: 'calls' } as const, {} as Record<string, string>);
 
@@ -63,13 +64,6 @@ type State = {
   log?: Log;
   logFailed: boolean;
 };
-
-function message(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  const failure = typeof error === 'object' && error !== null ? (error as { kind?: unknown; message?: unknown }) : {};
-  return String(failure.message ?? failure.kind ?? error);
-}
-const isMissing = (error: unknown): boolean => /ENOENT|ENOTDIR/.test(message(error));
 
 // ---- logging: the plugin log (src/plugin-log.ts), off the hook's path ------------------------------------------------
 
@@ -131,104 +125,48 @@ function inTurn<T>(st: State, step: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Every entry on disk; a file that is not one is named in the log and left alone. */
-async function entriesRead(st: State, $: EngineInterface): Promise<PromptEntry[]> {
-  let names: string[];
-  try { names = (await $.fs.list(st.listDir)).filter((file) => file.kind === 'file' && file.name.endsWith('.json')).map((file) => file.name); }
-  catch (error) { if (isMissing(error)) return []; throw error; }
-  const read = await Promise.all(names.map(async (name) => {
-    try {
-      const entry = entryParse(await $.fs.read(`${st.listDir}/${name}`));
-      if (entry === undefined || `${entry.id}.json` !== name) throw new Error('not an entry of this version');
-      return entry;
-    } catch (error) {
-      if (!isMissing(error)) fault(st, $, 'warning', 'entry-unread', 'entriesRead', error, `the list entry ${name} could not be read and is left alone`);
-      return undefined;
-    }
-  }));
-  return read.filter((entry) => entry !== undefined);
+/** The engine's file system as src/ uses it. The sandbox has the base64 methods; the compiler's library does not name them yet. */
+function filesOf($: EngineInterface): Files {
+  const data = (bytes: string | Uint8Array) => (typeof bytes === 'string' ? bytes : { base64: (bytes as Uint8Array & { toBase64: () => string }).toBase64() });
+  return {
+    stat: (path, options) => (options === undefined ? $.fs.stat(path) : $.fs.stat(path, options)),
+    list: (dir) => $.fs.list(dir),
+    read: (path) => $.fs.read(path),
+    readBytes: async (path) => (Uint8Array as unknown as { fromBase64: (text: string) => Uint8Array }).fromBase64((await $.fs.read(path, { as: 'bytes' })).base64),
+    write: (path, bytes) => $.fs.write(path, data(bytes)),
+    writeIf: async (path, bytes, version) => (await $.fs.write(path, data(bytes), { ifVersion: version })).isSet,
+    remove: (path) => $.fs.remove(path),
+    removeIf: async (path, version) => (await $.fs.remove(path, { ifVersion: version })).isDeleted,
+  };
 }
 
-const entrySave = (st: State, $: EngineInterface, entry: PromptEntry): Promise<void> => $.fs.write(`${st.listDir}/${entry.id}.json`, `${JSON.stringify(entry, null, 2)}\n`);
+const reportTo = (st: State, $: EngineInterface, where: string): Report => (level, event, text, error) => {
+  if (error === undefined && level === 'info') plog(st, $, level, event, text, where);
+  else fault(st, $, level, event, where, error ?? text, text);
+};
 
-/** A prompt file's text: null when it is gone, undefined when it could not be read. */
-async function promptText(st: State, $: EngineInterface, path: string): Promise<string | null | undefined> {
-  try {
-    const { size, kind } = await $.fs.stat(path);
-    if (kind !== 'file' || size > READ_CAP) return undefined;
-    return await $.fs.read(path);
-  } catch (error) {
-    if (isMissing(error)) return null;
-    fault(st, $, 'info', 'prompt-unread', 'promptText', error, `the prompt file ${path} could not be read`);
-    return undefined;
-  }
-}
+/** Puts one entry, as it now stands, in the list this chat shows. */
+const entryShow = ($: EngineInterface, entry: PromptEntry): Promise<unknown> => update($, ENTRIES, (entries) => entriesSorted([entry, ...entries.filter((one) => one.id !== entry.id)]));
 
-const isPlace = (place: PromptPlace | { why: string } | (PromptPlace & { real: string })): place is PromptPlace => 'at' in place;
-
-/** Text as the file's bytes, in base64. The sandbox has the method; the compiler's library does not name it yet. */
-const bytesOf = (text: string): string => (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64();
-
-/** A file's text that gives back its very bytes, its byte order mark included; undefined for a file that is not UTF-8. */
-async function textExact($: EngineInterface, real: string): Promise<string | undefined> {
-  const text = await $.fs.read(real), { base64 } = await $.fs.read(real, { as: 'bytes' });
-  return [text, `\ufeff${text}`].find((form) => bytesOf(form) === base64);
-}
-
-/** Whether a side's change can be written now: read afresh, never off an older look. */
-async function changeCheck($: EngineInterface, side: PromptSide): Promise<PromptCheck & { place?: PromptPlace; text?: string; version?: number }> {
-  if (side.path === undefined) return { isReady: false, why: `no file found for “${side.source}”` };
-  if (!isPromptFile(side.path)) return { isReady: false, why: 'it is not a text file of prompts (.md, .mdc, .txt)' };
-  try {
-    const at = await $.fs.stat(side.path, { resolve: true });
-    if (at.kind !== 'file' || at.realPath === undefined || at.size > READ_CAP) return { isReady: false, why: 'the file cannot be opened' };
-    if (!isPromptFile(at.realPath)) return { isReady: false, why: 'its link leads to a file that is not a prompt' };
-    const real = await $.fs.stat(at.realPath);
-    if (real.version === undefined) return { isReady: false, why: 'the file cannot be written safely here' };
-    const text = await textExact($, at.realPath);
-    if (text === undefined) return { isReady: false, why: 'the file is not UTF-8 text' };
-    const place = changePlace(text, side.change);
-    return isPlace(place) ? { isReady: true, line: place.line, real: at.realPath, place, text, version: real.version } : { isReady: false, why: place.why };
-  } catch (error) {
-    return { isReady: false, why: isMissing(error) ? 'the file is gone' : `the file cannot be read (${message(error)})` };
-  }
-}
-
-async function checksRefresh($: EngineInterface, entry: PromptEntry): Promise<void> {
+async function checksRefresh(st: State, $: EngineInterface, entry: PromptEntry): Promise<void> {
   const found: Record<string, PromptCheck> = {};
   for (const name of SIDE_NAMES) {
     const side = entry.sides[name];
     if (side === undefined) continue;
-    const check = await changeCheck($, side);
+    const check = await changeCheck(filesOf($), side, pathOf(st));
     found[checkKey(entry.id, name)] = check.isReady ? { isReady: true, line: check.line, real: check.real } : { isReady: false, why: check.why };
   }
   await update($, CHECKS, (checks) => ({ ...checks, ...found }));
 }
 
-/** Reads the list afresh, closes what its files no longer say, and drops what is long closed. */
-async function listSweep(st: State, $: EngineInterface): Promise<PromptEntry[]> {
-  const now = await $.clock.now(), texts = new Map<string, string | null | undefined>(), entries = await entriesRead(st, $);
-  const paths = new Set(entries.filter((entry) => entry.state === 'open').flatMap((entry) => SIDE_NAMES.map((name) => entry.sides[name]?.path)).filter((path) => path !== undefined));
-  await Promise.all([...paths].map(async (path) => { texts.set(path, await promptText(st, $, path)); }));
-  const kept: PromptEntry[] = [], stale = new Set(entriesStale(entries, now).map((entry) => entry.id));
-  for (const entry of entries) {
-    if (stale.has(entry.id)) { await $.fs.remove(`${st.listDir}/${entry.id}.json`).catch((error: unknown) => fault(st, $, 'warning', 'entry-unremoved', 'listSweep', error, `an old list entry stays: ${entry.id}`)); continue; }
-    if (entry.state !== 'open' || !entryIsGone(entry, texts)) { kept.push(entry); continue; }
-    const closed: PromptEntry = { ...entry, state: 'gone', last: now };
-    await entrySave(st, $, closed);
-    plog(st, $, 'info', 'entry-gone', 'a quoted text is gone from its file: the entry is closed', 'listSweep', { id: entry.id });
-    kept.push(closed);
-  }
-  const sorted = entriesSorted(kept);
-  await update($, ENTRIES, () => sorted);
-  const open = new Set(sorted.filter((entry) => entry.state === 'open' || (entry.state === 'fixed' && entry.written !== undefined)).map((entry) => entry.id));
+/** Reads the list afresh and shows it. `pressed` keeps its poster, so what a press on it came to can be read. */
+async function listRead(st: State, $: EngineInterface, pressed?: string): Promise<PromptEntry[]> {
+  const { entries, unread } = await listSweep(filesOf($), st.listDir, await read($, ENTRIES), await $.clock.now(), reportTo(st, $, 'listRead'));
+  await update($, ENTRIES, () => entries);
+  await update($, UNREAD, () => unread);
+  const open = new Set(entries.filter((entry) => entry.state === 'open' || (entry.state === 'fixed' && entry.written !== undefined && entry.moved !== true) || entry.id === pressed).map((entry) => entry.id));
   await update($, HUGE, (huge) => (huge.every((id) => open.has(id)) ? huge : huge.filter((id) => open.has(id))));
-  return sorted;
-}
-
-async function entryPut(st: State, $: EngineInterface, entry: PromptEntry): Promise<void> {
-  await entrySave(st, $, entry);
-  await update($, ENTRIES, (entries) => entriesSorted([entry, ...entries.filter((one) => one.id !== entry.id)]));
+  return entries;
 }
 
 const say = ($: EngineInterface, id: string, text: string | undefined): Promise<unknown> => update($, SAID, ({ [id]: _, ...said }) => (text === undefined ? said : { ...said, [id]: text }));
@@ -245,25 +183,41 @@ async function toolsRegister(st: State, $: EngineInterface, where: string): Prom
 // ---- a finding ---------------------------------------------------------------------------------------------------------
 
 async function promptPlaces(st: State, $: EngineInterface): Promise<PromptPlaces> {
-  let plugins: { name: string; dir: string }[] = [];
+  let plugins: PromptPlugin[] = [];
   if (st.config !== undefined) {
-    try { plugins = pluginsInstalled(await $.fs.read(`${st.config}/plugins/installed_plugins.json`)); }
+    try { plugins = pluginsInstalled(await $.fs.read(`${st.config}/plugins/installed_plugins.json`), st.cwd); }
     catch (error) { if (!isMissing(error)) fault(st, $, 'info', 'plugins-unread', 'promptPlaces', error, 'the installed plugins could not be read, their prompts are not looked up'); }
   }
   return { cwd: st.cwd, ...(st.home === undefined ? {} : { home: st.home }), ...(st.config === undefined ? {} : { config: st.config }), plugins, loaded: [...st.loaded] };
 }
 
-/** The side with its file: the first file its name can mean that holds the quoted words, else the file it named outright. */
+/** The side with its file. A path means that file or none. A name means the first file it can name that holds the quoted
+ * order, then the old words; else a loaded file that holds the whole order; else the first it can name. */
 async function sideFound(st: State, $: EngineInterface, side: PromptSide, places: PromptPlaces): Promise<PromptSide> {
-  let named: string | undefined;
-  for (const path of promptFileCandidates(side.source, places)) {
-    const text = await promptText(st, $, path);
-    if (typeof text !== 'string') continue;
-    const isQuoted = holdsQuote(text, side.order), isOldFound = holdsQuote(text, side.change.old);
-    if (isQuoted || isOldFound) return { ...side, path, isQuoted, isOldFound };
-    if (!st.loaded.has(path)) named ??= path;
+  const files = filesOf($), report = reportTo(st, $, 'sideFound'), { isPath, files: candidates, fallback } = promptFileCandidates(side.source, places);
+  const look = async (path: string) => {
+    const text = await promptText(files, path, report);
+    return typeof text === 'string' ? { path, isQuoted: holdsQuote(text, side.order), isOldFound: holdsQuote(text, side.change.old) } : undefined;
+  };
+  let first: Awaited<ReturnType<typeof look>>, old: Awaited<ReturnType<typeof look>>, found: Awaited<ReturnType<typeof look>>;
+  for (const path of candidates) {
+    const one = await look(path);
+    first ??= one;
+    if (one?.isOldFound === true) old ??= one;
+    if (one !== undefined && (isPath || one.isQuoted)) { found = one; break; }
   }
-  return named === undefined ? side : { ...side, path: named };
+  if (found === undefined) found = old;
+  for (const path of found === undefined ? fallback : []) {
+    const one = await look(path);
+    if (one?.isQuoted === true) { found = one; break; }
+  }
+  found ??= first;
+  if (found === undefined) return side;
+  let real: string | undefined;
+  try { real = (await files.stat(found.path, { resolve: true })).realPath; }
+  catch (error) { report('info', 'prompt-unresolved', `the prompt file ${found.path} could not be resolved`, error); }
+  const doubtful = places.plugins.find((plugin) => plugin.isDoubtful === true && found.path.startsWith(`${plugin.dir}/`));
+  return { ...side, ...found, ...(real === undefined ? {} : { real }), ...(doubtful === undefined ? {} : { blocked: `two installs of the ${doubtful.name} plugin differ, and which one this chat loaded cannot be told` }) };
 }
 
 async function agentType(st: State, $: EngineInterface, agentId: string): Promise<string> {
@@ -276,83 +230,76 @@ async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, ca
   const places = await promptPlaces(st, $), sides: PromptFinding['sides'] = {};
   for (const name of SIDE_NAMES) { const side = raw.sides[name]; if (side !== undefined) sides[name] = await sideFound(st, $, side, places); }
   const finding: PromptFinding = { ...raw, sides, ...(call.agentId === undefined ? {} : { agent: await agentType(st, $, call.agentId) }) };
-  const now = await $.clock.now(), met = entryMet(await listSweep(st, $), finding);
-  const entry = met === undefined ? entryNew(`${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, finding, now) : entryAgain(met.entry, finding, now);
-  await entryPut(st, $, entry);
+  const now = await $.clock.now(), files = filesOf($), met = entryMet(await listRead(st, $), finding);
+  let entry: PromptEntry | undefined;
+  if (met !== undefined) {
+    let isStillMet = false;
+    // Applied to the entry as it stands: one closed meanwhile, or that cannot be read, is left and the finding gets its own.
+    try {
+      const stands = await entryChange(files, st.listDir, met.entry.id, (disk) => {
+        isStillMet = disk !== undefined && entryMet([disk], finding) !== undefined;
+        return isStillMet ? entryAgain(disk!, finding, now) : undefined;
+      });
+      if (isStillMet) entry = stands;
+    } catch (error) { fault(st, $, 'warning', 'entry-unmet', 'findingFile', error, `the listed entry ${met.entry.id} could not be changed`); }
+  }
+  const isNew = entry === undefined;
+  if (entry === undefined) {
+    const made = entryNew(`${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, finding, now);
+    await entryChange(files, st.listDir, made.id, (disk) => (disk === undefined ? made : undefined));
+    entry = made;
+  }
+  await entryShow($, entry);
   await update($, CALLS, (calls) => ({ ...calls, [call.id]: entry.id }));
-  await checksRefresh($, entry);
-  plog(st, $, 'info', met === undefined ? 'entry-new' : 'entry-again', `a ${entry.kind} was reported`, 'findingFile', { id: entry.id, kind: entry.kind, times: entry.times, agent: entry.agent, hasFiles: SIDE_NAMES.map((name) => entry.sides[name]?.path !== undefined || entry.sides[name] === undefined) });
-  if (!call.isInteractive) return { entry, isRepeat: met !== undefined };
+  await checksRefresh(st, $, entry);
+  plog(st, $, 'info', isNew ? 'entry-new' : 'entry-again', `a ${entry.kind} was reported`, 'findingFile', { id: entry.id, kind: entry.kind, times: entry.times, agent: entry.agent, hasFiles: SIDE_NAMES.map((name) => entry.sides[name]?.path !== undefined || entry.sides[name] === undefined) });
+  if (!call.isInteractive) return { entry, isRepeat: !isNew };
   if (entry.kind === 'conflict' && !entry.isSeen) {
-    await update($, HUGE, (huge) => (huge.includes(entry.id) ? huge : [...huge, entry.id]));
-    if (met === undefined) {
+    const { id } = entry;
+    await update($, HUGE, (huge) => (huge.includes(id) ? huge : [...huge, id]));
+    if (isNew) {
       const path = (side: PromptSide | undefined) => (side?.path === undefined ? side?.source ?? '' : pathText(side.path, st));
       $.ui.notify(`Two prompts order opposite things. Followed ${path(entry.sides.followed)}, ignored ${path(entry.sides.ignored)}.`, { title: 'PROMPT CONFLICT' }).catch((error: unknown) => fault(st, $, 'info', 'notify-failed', 'findingFile', error, 'the notification was not sent'));
     }
   } else {
-    const text = quietText(entry, met?.isOther === true, (one) => pathText(one, st));
-    await update($, QUIET, (quiet) => [{ id: entry.id, text }, ...quiet.filter((line) => line.id !== entry.id)].slice(0, QUIET_MOST));
+    const { id } = entry, text = quietText(entry, !isNew && met?.isOther === true, (one) => pathText(one, st));
+    await update($, QUIET, (quiet) => [{ id, text }, ...quiet.filter((line) => line.id !== id)].slice(0, QUIET_MOST));
   }
-  return { entry, isRepeat: met !== undefined };
+  return { entry, isRepeat: !isNew };
 }
 
 // ---- presses -------------------------------------------------------------------------------------------------------------
 
-/** Writes a side's change: only now, only where its old words stand exactly once, only on the file as just read. */
-async function changeWrite(st: State, $: EngineInterface, id: string, name: PromptSideName): Promise<void> {
-  const entry = (await listSweep(st, $)).find((one) => one.id === id), side = entry?.sides[name];
-  if (entry === undefined || side === undefined || entry.state !== 'open') { await say($, id, 'Not written: this entry is closed already.'); return; }
-  const check = await changeCheck($, side);
-  if (!check.isReady || check.place === undefined || check.text === undefined || check.version === undefined) {
-    await checksRefresh($, entry);
-    await say($, id, `Not written: ${check.isReady ? 'the file could not be read' : check.why}.`);
-    return;
+/** One press on a write or an undo button: the screen's own list is brought up to date first, then src/apply.ts acts. */
+async function changePress(st: State, $: EngineInterface, press: Press & { does: 'write' | 'undo' }): Promise<void> {
+  await listRead(st, $, press.id);
+  const of = { id: press.id, ...(press.drawn === undefined ? {} : { drawn: press.drawn }), now: await $.clock.now(), shown: pathOf(st) };
+  const ask: PressAsk = press.does === 'write' ? { ...of, what: 'write', side: press.side } : { ...of, what: 'undo' };
+  const out = await pressApply(filesOf($), st.listDir, ask, reportTo(st, $, 'changePress'));
+  if (out.entry !== undefined) {
+    await entryShow($, out.entry);
+    await checksRefresh(st, $, out.entry);
   }
-  const next = changeApplied(check.text, check.place), written = changeWritten(check.text, check.place, { side: name, real: check.real, when: await $.clock.now() });
-  if (!(await fileWrite($, check.real, next, check.version))) { await say($, id, 'Not written: the file changed just now. Press again to write it.'); return; }
-  await update($, TURNED, () => null);
-  await entryPut(st, $, { ...entry, state: 'fixed', isSeen: true, last: written.when, written });
-  await say($, id, undefined);
-  st.owed.push(changedLine(side.path!, written.old, written.new));
-  plog(st, $, 'info', 'change-written', 'the person pressed: a change was written', 'changeWrite', { id, side: name, line: written.line });
-}
-
-/** One conditional write, read back: false when the file moved since it was read. */
-async function fileWrite($: EngineInterface, real: string, text: string, version: number): Promise<boolean> {
-  const { isSet } = await $.fs.write(real, { base64: bytesOf(text) }, { ifVersion: version });
-  if (!isSet) return false;
-  if ((await textExact($, real)) !== text) throw new Error(`${real} does not read back as written`);
-  return true;
-}
-
-async function changeUndo(st: State, $: EngineInterface, id: string): Promise<void> {
-  const entry = (await listSweep(st, $)).find((one) => one.id === id), written = entry?.written;
-  if (entry === undefined || written === undefined) { await say($, id, 'Nothing to undo.'); return; }
-  const { version } = await $.fs.stat(written.real), text = await textExact($, written.real);
-  const back = text === undefined ? { why: 'the file is not UTF-8 text any more' } : changeUndone(text, written);
-  if ('why' in back) { await say($, id, `Not undone: ${back.why}.`); return; }
-  if (version === undefined || !(await fileWrite($, written.real, back.text, version))) { await say($, id, 'Not undone: the file changed just now. Press again.'); return; }
-  const { written: _, ...rest } = entry, reopened: PromptEntry = { ...rest, state: 'open', last: await $.clock.now() };
-  await entryPut(st, $, reopened);
-  await checksRefresh($, reopened);
-  await say($, id, 'Undone: the file reads as it did before.');
-  st.owed.push(changedLine(entry.sides[written.side]?.path ?? written.real, written.new, written.old));
-  plog(st, $, 'info', 'change-undone', 'the person pressed: a written change was undone', 'changeUndo', { id });
+  if (out.changed !== undefined) {
+    await update($, TURNED, () => null);
+    st.owed.push(changedLine(out.changed.path, out.changed.before, out.changed.after));
+    plog(st, $, 'info', press.does === 'write' ? 'change-written' : 'change-undone', 'the person pressed: a prompt file was changed', 'changePress', { id: press.id });
+  }
+  await say($, press.id, out.said);
 }
 
 /** `id` undefined opens the list alone. */
 async function paneOpen(st: State, $: EngineInterface, id: string | null, isFocused: boolean): Promise<void> {
-  const entries = await inTurn(st, () => listSweep(st, $)), entry = entries.find((one) => one.id === id);
+  const entries = await inTurn(st, () => listRead(st, $)), entry = entries.find((one) => one.id === id);
   await update($, OPEN, () => entry?.id ?? null);
-  if (entry !== undefined) await checksRefresh($, entry);
+  if (entry !== undefined) await checksRefresh(st, $, entry);
   // A short terminal leaves an inline pane a few rows: there the list takes the whole window until Escape.
   await $.ui.open({ id: PANE, title: PANE_TITLE, closeOnEscape: true, rows: 30, columns: 84, ...(st.bandRows < SHORT_ROWS ? { placement: 'full' as const } : {}), ...(isFocused ? { focus: true as const } : {}) });
 }
 
 async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressArgument): Promise<void> {
   switch (press.does) {
-    case 'write': return inTurn(st, () => changeWrite(st, $, press.id, press.side));
-    case 'undo': return inTurn(st, () => changeUndo(st, $, press.id));
+    case 'write': case 'undo': return inTurn(st, () => changePress(st, $, press));
     case 'turn': { await update($, TURNED, () => ({ id: press.id, side: press.side })); return; }
     case 'back': { await update($, TURNED, () => null); return; }
     case 'list': return paneOpen(st, $, null, true);
@@ -361,7 +308,7 @@ async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressA
       const isOpening = (await read($, OPEN)) !== press.id;
       await update($, OPEN, () => (isOpening ? press.id : null));
       const entry = (await read($, ENTRIES)).find((one) => one.id === press.id);
-      if (isOpening && entry !== undefined) await checksRefresh($, entry);
+      if (isOpening && entry !== undefined) await checksRefresh(st, $, entry);
       return;
     }
     case 'hush': { await update($, QUIET, (quiet) => quiet.filter((line) => line.id !== press.id)); return; }
@@ -369,8 +316,8 @@ async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressA
       await update($, HUGE, (huge) => huge.filter((id) => id !== press.id));
       await say($, press.id, undefined);
       return inTurn(st, async () => {
-        const entry = (await read($, ENTRIES)).find((one) => one.id === press.id);
-        if (entry !== undefined && !entry.isSeen) await entryPut(st, $, { ...entry, isSeen: true });
+        const entry = await entryChange(filesOf($), st.listDir, press.id, (disk) => (disk === undefined || disk.isSeen ? undefined : { ...disk, isSeen: true }));
+        if (entry !== undefined) await entryShow($, entry);
       });
     }
     case 'copy': {
@@ -428,11 +375,18 @@ export const register: Register = (on, options) => {
       if (config !== undefined && config !== '') st.config = config; else if (st.home !== undefined) st.config = `${st.home}/.claude`;
       const given = await $.env.get('FIX_YOUR_PROMPT_FILES_LIST_DIR') ?? (options as { listDir?: unknown }).listDir;
       const wanted = typeof given === 'string' && given.trim() !== '' ? given.trim() : DEFAULT_LIST_DIR;
-      st.listDir = wanted.replace(/^~(?=\/|$)/, st.home ?? '~').replace(/\/+$/, '');
-      if (!/^(\/|[A-Za-z]:)/.test(st.listDir)) throw new Error(`the list directory is not an absolute path: ${wanted}`);
+      const at = (path: string) => path.replace(/^~(?=\/|$)/, st.home ?? '~').replace(/\/+$/, ''), isWhole = (path: string) => /^(\/|[A-Za-z]:)/.test(path);
+      let dir = at(wanted);
+      if (!isWhole(dir)) {
+        dir = at(DEFAULT_LIST_DIR);
+        fault(st, $, 'error', 'list-dir-refused', 'session.start', `not an absolute path: ${wanted}`, `the list directory is refused, ${dir} is used instead`);
+      }
+      // A refused directory is never kept: every write of the list goes where this says.
+      if (!isWhole(dir)) throw new Error('no home folder to keep the list under');
+      st.listDir = dir;
       await toolsRegister(st, $, 'session.start');
       await $.command.register({ name: COMMAND, description: 'The prompt conflicts and better words Claude has met, with a fix for each' });
-      await inTurn(st, () => listSweep(st, $));
+      await inTurn(st, () => listRead(st, $));
       plog(st, $, 'info', 'started', 'the session started', 'session.start', { open: (await read($, ENTRIES)).filter((entry) => entry.state === 'open').length });
     } catch (error) {
       fault(st, $, 'error', 'start-failed', 'session.start', error, 'starting failed, conflicts may go unshown in this chat');
@@ -490,8 +444,10 @@ export const register: Register = (on, options) => {
   // main chat's results also carry what it is owed.
   on('tool.call', async ($, e, next) => {
     const result = await next(e), who = e.agentId ?? '';
-    if (result.deny !== undefined || result.isError === true) return result;
     const lines = who === '' ? st.owed.splice(0) : [];
+    // What is owed rides a refused or failed call too, the error kept whole: a final reply may follow it.
+    if (result.deny !== undefined) return lines.length === 0 ? result : { ...result, deny: [result.deny, ...lines].join('\n\n') };
+    if (result.isError === true) return lines.length === 0 ? result : { ...result, context: [...(result.context ?? []), ...lines] };
     if (e.tool === FLAG_TOOL) st.looked.add(who);
     else if (!st.looked.has(who) && e.tool !== IMPROVE_TOOL) { st.looked.add(who); lines.push(LOOK_LINE); }
     if (lines.length === 0) return result;
@@ -500,7 +456,10 @@ export const register: Register = (on, options) => {
   }).catch((_$, e, next) => next(e));
 
   on('command.run', { command: COMMAND }, async ($, e) => {
-    if ((await $.session.surfaces()).length === 0) return { text: listText(await inTurn(st, () => listSweep(st, $)), pathOf(st), await $.clock.now()) };
+    if ((await $.session.surfaces()).length === 0) {
+      const entries = await inTurn(st, () => listRead(st, $));
+      return { text: listText(entries, pathOf(st), await $.clock.now(), await read($, UNREAD)) };
+    }
     await paneOpen(st, $, null, true);
     return { text: `${(await read($, ENTRIES)).filter((entry) => entry.state === 'open').length} open.` };
   }).catch(($, _e, next) => {
@@ -520,7 +479,7 @@ export const register: Register = (on, options) => {
     const entries = await read($, ENTRIES), huge = (await read($, HUGE)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
     const ui = $.ui.resolve(e), { Box } = ui, columns = e.props.bodyColumns, entry = huge[0];
     if (entry === undefined) {
-      const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [quietRow(one, line.text, columns)]; });
+      const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [{ one, text: line.text }]; }).map(({ one, text }, at) => quietRow(one, text, columns, at === 0));
       return quiet.length === 0 ? next(e) : <Box flexDirection="column">{rowsDrawn(st, $, ui, quiet.slice(0, Math.max(1, e.props.maxRows)), true)}</Box>;
     }
     const said = (await read($, SAID))[entry.id], turned = await read($, TURNED), arrived = await read($, ARRIVED);
@@ -541,6 +500,7 @@ export const register: Register = (on, options) => {
           {crack === undefined ? null : pixelsDrawn(ui, 'crack', crack, poster.strip)}
           {poster.slabs[1] === undefined ? null : slabDrawn(st, $, ui, poster.slabs[1], 'slab1', poster.isStacked ? undefined : poster.height)}
         </Box>
+        {poster.said === undefined ? null : rowsDrawn(st, $, ui, poster.said, false)}
         {rowsDrawn(st, $, ui, [poster.footer], true)}
       </Box>
     );
@@ -551,7 +511,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e), { Box } = ui;
-    const parts = listParts({ entries: await read($, ENTRIES), open: await read($, OPEN), checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now: await $.clock.now(), pathOf: pathOf(st) });
+    const parts = listParts({ entries: await read($, ENTRIES), open: await read($, OPEN), checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now: await $.clock.now(), pathOf: pathOf(st), unread: await read($, UNREAD) });
     return (
       <Box flexDirection="column">
         {parts.map((part, i) => ('row' in part ? <Box key={`p${i}`}>{rowsDrawn(st, $, ui, [part.row], true)}</Box>

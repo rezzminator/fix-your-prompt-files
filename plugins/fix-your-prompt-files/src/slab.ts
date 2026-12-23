@@ -82,10 +82,13 @@ export function slabRows(input: SlabInput, cut: SlabCut): Row[] {
   }
   if (entry.state !== 'open' || cut.isBare === true) return rows;
   if (!cut.isWhole) rows.push(press('see the change', { does: 'turn', id: entry.id, side: name }));
-  else if (check?.isReady === true) rows.push(press(cut.isTight === true ? TIGHT[name] : 'write this change', { does: 'write', id: entry.id, side: name }));
+  else if (check?.isReady === true && side.path !== undefined) rows.push(press(cut.isTight === true ? TIGHT[name] : 'write this change', { does: 'write', id: entry.id, side: name, drawn: { path: side.path, old: side.change.old, new: side.change.new } }));
   else rows.push(press('copy the new words', { does: 'copy', id: entry.id, side: name }));
   return rows;
 }
+
+/** The undo button's press, carrying the change it is drawn under. */
+export const undoPress = (entry: PromptEntry): Press => ({ does: 'undo', id: entry.id, ...(entry.written === undefined ? {} : { drawn: { path: entry.written.real, old: entry.written.old, new: entry.written.new } }) });
 
 /** What a written change leaves on screen: where it landed, what went, what came. */
 export function writtenRows(entry: PromptEntry, width: number, pathOf: (path: string) => string, cut: { isAiry: boolean; changeRows: number }): Row[] {

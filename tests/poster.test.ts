@@ -37,7 +37,7 @@ describe('a change is offered for writing only under the whole of it', () => {
   it.each<[string, Poster, string[], string[]]>([
     ['room for both', draw(195, 20), ['b:write', 'a:write'], ['x:dismiss', 'l:list']],
     ['room for neither', draw(105, 15, entry(12)), ['b:turn', 'a:turn'], ['x:dismiss', 'l:list']],
-    ['the shortest', draw(75, 7), [], ['x:dismiss', 'a:turn']],
+    ['the shortest, its reason one press away', draw(75, 7), [], ['x:dismiss', 'a:turn', 'l:open']],
     ['turned to one side', draw(75, 7, entry(), 'ignored'), [], ['a:write', 'b:turn', 'x:back']],
     ['turned, and longer than the room', draw(75, 7, entry(12), 'ignored'), [], ['l:open', 'b:turn', 'x:back']],
     ['mended', draw(105, 15, mended()), [], ['x:dismiss', 'u:undo', 'l:list']],
@@ -71,3 +71,26 @@ it.each([
   ['cut a path from its start', cutStart('a/b/file.md', 8), '…file.md'],
   ['measure wide and marked letters', widthOf('日e\u0301'), 3],
 ])('%s', (_name, got, expected) => { expect(got).toEqual(expected); });
+
+describe('a short or narrow window keeps every press and message in reach', () => {
+  const said = 'Not written: the file changed just now. Press again.';
+  const spoken = (rows: readonly Row[]) => rows.map((row) => row.map((part) => ('text' in part ? part.text : '')).join('').trim()).join(' ').replace(/\s+/g, ' ');
+  const posed = (columns: number, rows: number, one: PromptEntry, over: { said?: string; turned?: 'ignored' }): Poster => posterOf({ entry: one, checks, columns, rows, waiting: 1, open: 1, pathOf: (path) => path, ...over });
+  it.each([['huge', {}], ['turned', { turned: 'ignored' as const }]])('a refused press is read whole on the %s poster', (_name, over) => {
+    for (const [columns, rows] of [[75, 7], [50, 12]] as const) {
+      const poster = posed(columns, rows, entry(), { ...over, said });
+      expect(spoken([...(poster.said ?? []), poster.footer])).toContain(said);
+      expect(tall(poster) + (poster.said?.length ?? 0)).toBeLessThanOrEqual(rows);
+    }
+  });
+  it('the turned poster keeps back inside its width', () => {
+    const poster = posed(50, 12, entry(), { turned: 'ignored' });
+    expect(presses([poster.footer])).toEqual(['a:write', 'b:turn', 'x:back']);
+    expect(rowWidth(poster.footer)).toBeLessThanOrEqual(50);
+  });
+  it('a long written change keeps undo inside the band', () => {
+    const one = mended(), poster = posed(50, 12, { ...one, written: { ...one.written!, new: LONG.repeat(6) } }, {});
+    expect(presses([poster.footer])).toEqual(['x:dismiss', 'u:undo', 'l:list']);
+    expect(tall(poster)).toBeLessThanOrEqual(12);
+  });
+});

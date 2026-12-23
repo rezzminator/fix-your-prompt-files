@@ -2,8 +2,9 @@
 
 const MARK = /^\p{M}$|^[\u200b-\u200d\u2060\ufe00-\ufe0f]$/u;
 const WIDE = /^[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]$|^\p{Emoji_Presentation}$/u;
-/** Characters that move, hide or reorder what is shown around them. */
-const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu;
+/** Characters that move, hide or reorder what is shown around them: controls but tab and newline, format characters (the
+ * tag block whole), line and paragraph separators. A joiner between two emoji makes one picture of them and is none. */
+const UNSEEN = /(?!(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d(?=\p{Extended_Pictographic}))(?![\t\n])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{e0000}-\u{e007f}]/gu;
 
 const cellsOf = (ch: string): number => (MARK.test(ch) ? 0 : WIDE.test(ch) ? 2 : 1);
 

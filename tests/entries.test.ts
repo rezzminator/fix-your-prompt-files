@@ -11,14 +11,23 @@ describe('a finding met again is the listed entry', () => {
   it.each<[string, PromptFinding, { id: string; isOther: boolean } | undefined]>([
     ['the same way', conflict, { id: 'id-1', isOther: false }],
     ['the other way', { ...conflict, sides: { followed: B, ignored: A } }, { id: 'id-1', isOther: true }],
-    ['half of the shorter quote', { ...conflict, sides: { followed: side('/w/a.md', 'every report whatever else'), ignored: B } }, { id: 'id-1', isOther: false }],
-    ['under half of it', { ...conflict, sides: { followed: side('/w/a.md', 'every dash whatever else is'), ignored: B } }, undefined],
+    ['a part of the quote, cased and punctuated apart', { ...conflict, sides: { followed: side('/w/a.md', 'Report is a markdown FILE.'), ignored: B } }, { id: 'id-1', isOther: false }],
+    ['half of its words', { ...conflict, sides: { followed: side('/w/a.md', 'every report whatever else'), ignored: B } }, undefined],
     ['another file', { ...conflict, sides: { followed: side('/w/c.md', A.order), ignored: B } }, undefined],
     ['another kind', { kind: 'wording', why: '', sides: { wording: A } }, undefined],
   ])('%s', (_name, finding, expected) => {
     const met = entryMet([entry], finding);
     expect(met && { id: met.entry.id, isOther: met.isOther }).toEqual(expected);
   });
+  const tabs = { followed: side('/w/a.md', 'Never use tabs in code'), ignored: side('/w/b.md', 'Always use tabs in code') };
+  const emojis = { followed: side('/w/a.md', 'Never use emojis in code'), ignored: side('/w/b.md', 'Always use emojis in code') };
+  const unfiled: PromptFinding = { kind: 'conflict', why: '', sides: { followed: A, ignored: side(undefined, 'Answer in one line.', '') } };
+  const linked = (path: string): PromptFinding => ({ kind: 'conflict', why: '', sides: { followed: { ...side(path, A.order), real: '/store/a.md' }, ignored: B } });
+  it.each<[string, PromptFinding, PromptFinding, boolean]>([
+    ['another conflict in the same two files', { ...conflict, sides: tabs }, { ...conflict, sides: emojis }, false],
+    ['a side with no file, met again', unfiled, unfiled, true],
+    ['one file under two names', linked('/w/a.md'), linked('/w/link.md'), true],
+  ])('%s', (_name, listed, finding, isMet) => { expect(entryMet([entryNew('n', listed, 1)], finding) !== undefined).toBe(isMet); });
   it('is not a closed one', () => { expect(entryMet([{ ...entry, state: 'fixed' }], conflict)).toBeUndefined(); });
   it('counts, and keeps when it was first met', () => {
     expect(entryAgain({ ...entry, agent: 'Explore', isSeen: true }, { ...conflict, why: 'newer' }, 300)).toEqual({ ...entry, isSeen: true, why: 'newer', last: 300, times: 2 });
@@ -40,7 +49,7 @@ describe('an entry closes when a quoted text is gone', () => {
 
 describe('an entry file', () => {
   it('reads back as written', () => { expect(entryParse(JSON.stringify(entry))).toEqual(entry); });
-  it.each([['not JSON', '{'], ['null', 'null'], ['another version', JSON.stringify({ ...entry, version: 2 })], ['a path for an id', JSON.stringify({ ...entry, id: '../x' })], ['a side missing', JSON.stringify({ ...entry, sides: { followed: A } })], ['another state', JSON.stringify({ ...entry, state: 'x' })]])('%s is refused', (_name, text) => { expect(entryParse(text)).toBeUndefined(); });
+  it.each([['not JSON', '{'], ['null', 'null'], ['another version', JSON.stringify({ ...entry, version: 2 })], ['a path for an id', JSON.stringify({ ...entry, id: '../x' })], ['a side missing', JSON.stringify({ ...entry, sides: { followed: A } })], ['another state', JSON.stringify({ ...entry, state: 'x' })], ['a written change with no file', JSON.stringify({ ...entry, state: 'fixed', written: { side: 'ignored', old: 'a', new: 'b', before: '', after: '', at: 0, line: 1, when: 1 } })]])('%s is refused', (_name, text) => { expect(entryParse(text)).toBeUndefined(); });
 });
 
 it('drops entries closed for over thirty days, and those past the cap', () => {
