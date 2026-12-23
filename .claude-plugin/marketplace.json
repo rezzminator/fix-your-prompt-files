@@ -1,0 +1,18 @@
+{
+  "name": "professor",
+  "description": "See at once when two of Claude Code's loaded prompt files order opposite things, and mend either file with one press.",
+  "owner": {
+    "name": "rezzminator",
+    "url": "https://github.com/rezzminator/fix-your-prompt-files"
+  },
+  "plugins": [
+    {
+      "name": "fix-your-prompt-files",
+      "source": "./plugins/fix-your-prompt-files",
+      "description": "See at once when two of Claude Code's loaded prompt files order opposite things, and mend either file with one press.",
+      "homepage": "https://github.com/rezzminator/fix-your-prompt-files",
+      "license": "MIT",
+      "keywords": ["claude-code", "prompts", "claude-md", "function-hooks"]
+    }
+  ]
+}

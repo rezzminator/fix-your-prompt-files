@@ -1,0 +1,22 @@
+{
+  "name": "fix-your-prompt-files",
+  "version": "0.1.0",
+  "description": "When two of your loaded prompt files (CLAUDE.md, rules, commands, skills, agents, memories) order opposite things, a poster-sized PROMPT CONFLICT shows both orders, the one Claude followed and why, with a fix for each side that one press writes and one press undoes. Badly worded prompts get better words, quietly.",
+  "license": "MIT",
+  "author": {
+    "name": "Reza · Professor",
+    "url": "https://github.com/rezzminator/professor"
+  },
+  "repository": "https://github.com/rezzminator/fix-your-prompt-files",
+  "homepage": "https://github.com/rezzminator/fix-your-prompt-files",
+  "keywords": ["claude-code", "claude-code-plugin", "prompts", "claude-md", "function-hooks", "claude-mods", "professor"],
+  "types": "./contract.d.ts",
+  "userConfig": {
+    "listDir": {
+      "type": "string",
+      "title": "listDir: where the list of conflicts and better words is kept",
+      "description": "One small JSON file per entry, shared by every chat on this machine and never sent anywhere. A leading ~ is your home directory; give an absolute path.",
+      "default": "~/.local/state/fix-your-prompt-files/list"
+    }
+  }
+}

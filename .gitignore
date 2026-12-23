@@ -1,0 +1,11 @@
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+node_modules
+*.log
+.worktrees/
+plugins/fix-your-prompt-files/tsconfig.json
+plugins/fix-your-prompt-files/.claude-plugin/types/

@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": ["plugins/fix-your-prompt-files/src", "tests", "types"]
+}

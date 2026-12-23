@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import type { PromptEntry, PromptSide } from '../plugins/fix-your-prompt-files/contract';
+import { ENTRIES_CAP, entriesStale, entryAgain, entryIsGone, entryMet, entryNew, entryParse, type PromptFinding } from '../plugins/fix-your-prompt-files/src/entries';
+
+const side = (path: string | undefined, order: string, old = order, over: Partial<PromptSide> = {}): PromptSide => ({ source: path ?? 'system prompt', ...(path === undefined ? {} : { path }), order, isQuoted: true, isOldFound: true, change: { old, new: 'better' }, ...over });
+const A = side('/w/a.md', 'every report is a Markdown file'), B = side('/w/b.md', 'write the list as plain text');
+const conflict: PromptFinding = { kind: 'conflict', why: 'typed', sides: { followed: A, ignored: B } };
+const entry = entryNew('id-1', conflict, 100);
+
+describe('a finding met again is the listed entry', () => {
+  it.each<[string, PromptFinding, { id: string; isOther: boolean } | undefined]>([
+    ['the same way', conflict, { id: 'id-1', isOther: false }],
+    ['the other way', { ...conflict, sides: { followed: B, ignored: A } }, { id: 'id-1', isOther: true }],
+    ['half of the shorter quote', { ...conflict, sides: { followed: side('/w/a.md', 'every report whatever else'), ignored: B } }, { id: 'id-1', isOther: false }],
+    ['under half of it', { ...conflict, sides: { followed: side('/w/a.md', 'every dash whatever else is'), ignored: B } }, undefined],
+    ['another file', { ...conflict, sides: { followed: side('/w/c.md', A.order), ignored: B } }, undefined],
+    ['another kind', { kind: 'wording', why: '', sides: { wording: A } }, undefined],
+  ])('%s', (_name, finding, expected) => {
+    const met = entryMet([entry], finding);
+    expect(met && { id: met.entry.id, isOther: met.isOther }).toEqual(expected);
+  });
+  it('is not a closed one', () => { expect(entryMet([{ ...entry, state: 'fixed' }], conflict)).toBeUndefined(); });
+  it('counts, and keeps when it was first met', () => {
+    expect(entryAgain({ ...entry, agent: 'Explore', isSeen: true }, { ...conflict, why: 'newer' }, 300)).toEqual({ ...entry, isSeen: true, why: 'newer', last: 300, times: 2 });
+  });
+});
+
+describe('an entry closes when a quoted text is gone', () => {
+  const texts = (a: string | null | undefined, b: string | null | undefined = B.order) => new Map([['/w/a.md', a], ['/w/b.md', b]]);
+  it.each<[string, PromptEntry, ReturnType<typeof texts>, boolean]>([
+    ['both stand', entry, texts(`x ${A.order} y`), false],
+    ['a line broken inside the quote', entry, texts('every report\n  is a Markdown file'), false],
+    ['one is gone', entry, texts('nothing'), true],
+    ['the file is gone', entry, texts(null), true],
+    ['the file could not be read', entry, texts(undefined), false],
+    ['a quote that never stood there', entryNew('x', { ...conflict, sides: { followed: { ...A, isQuoted: false, isOldFound: false }, ignored: B } }, 1), texts('nothing'), false],
+    ['a side with no file', entryNew('x', { ...conflict, sides: { followed: side(undefined, 'an order'), ignored: B } }, 1), texts('nothing'), false],
+  ])('%s', (_name, one, files, expected) => { expect(entryIsGone(one, files)).toBe(expected); });
+});
+
+describe('an entry file', () => {
+  it('reads back as written', () => { expect(entryParse(JSON.stringify(entry))).toEqual(entry); });
+  it.each([['not JSON', '{'], ['null', 'null'], ['another version', JSON.stringify({ ...entry, version: 2 })], ['a path for an id', JSON.stringify({ ...entry, id: '../x' })], ['a side missing', JSON.stringify({ ...entry, sides: { followed: A } })], ['another state', JSON.stringify({ ...entry, state: 'x' })]])('%s is refused', (_name, text) => { expect(entryParse(text)).toBeUndefined(); });
+});
+
+it('drops entries closed for over thirty days, and those past the cap', () => {
+  const day = 86_400_000, closed = (id: string, last: number): PromptEntry => ({ ...entry, id, state: 'gone', last });
+  expect(entriesStale([{ ...entry, last: 0 }, closed('on-the-day', day), closed('past-it', day - 1)], 31 * day).map((one) => one.id)).toEqual(['past-it']);
+  const many = Array.from({ length: ENTRIES_CAP + 1 }, (_, i) => ({ ...entry, id: `e${i}`, last: i }));
+  expect(entriesStale(many, 1).map((one) => one.id)).toEqual(['e0']);
+});

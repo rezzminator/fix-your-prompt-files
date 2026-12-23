@@ -1,0 +1,82 @@
+<div align="center">
+
+# fix-your-prompt-files
+
+**Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in huge letters, and mends either file with one press.**
+
+[![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+<img src="assets/prompt-conflict.png" alt="A poster over the prompt, split by a crack: PROMPT on yellow with the order Claude followed, CONFLICT on black with the order it ignored, a fix under each" width="900">
+
+</div>
+
+## What you see
+
+1. **The poster.** Before the work the conflict touches is written, a poster takes the space above the prompt. Left of the crack: the order Claude followed, its file and line, and why. Right of it: the order it ignored. It stays until you dismiss it.
+2. **A fix on each side.** Claude chose right? Change the ignored file. You wanted the other one? Change the followed file. The exact words that go and come stand above the button.
+3. **MENDED.** One press writes the change, one more press takes it back.
+4. **A card in the transcript** where Claude met the conflict; it says whether it is fixed by now.
+5. **One quiet line** when the same conflict turns up again, in any chat.
+6. **Better words, quietly.** A prompt that left Claude to guess, was out of date or cost steps for nothing gets one line and a suggestion, never a poster.
+
+<img src="assets/mended.png" alt="The same poster in one piece, a stitched seam where the crack was: MENDED, the file and line written, the old and the new words" width="900">
+
+## Install
+
+```text
+/plugin marketplace add rezzminator/fix-your-prompt-files
+/plugin install fix-your-prompt-files@professor
+```
+
+Then start a new chat. Nothing to set up.
+
+## Keys
+
+Click a button, or press `ctrl+x` `tab` and then its letter; `esc` goes back to the prompt.
+
+| Key | On the poster |
+|---|---|
+| `a` | Change the ignored file. In a short terminal the first press shows the change, the second writes it. |
+| `b` | Change the followed file |
+| `x` | Dismiss |
+| `u` | Undo a change just written |
+| `l` | Open the list |
+
+`/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file.
+
+## What a press does to your file
+
+- Nothing is ever written without your press, and the whole change is on screen first.
+- It writes only where the quoted old words stand exactly once in the file, and only to a `.md`, `.mdc`, `.markdown` or `.txt` file. Otherwise it says why it cannot, and shows you the words to change by hand.
+- A symbolic link stays a link: the file it leads to is changed.
+- If the file changed in the same moment, nothing is written and it asks you to press again.
+- Undo puts the old words back and keeps every later edit elsewhere in the file. If the text right around the change has moved on, it refuses.
+- The chat is told what now stands in the file. Other open chats read it when they next load the file.
+
+## Sub-agents and headless runs
+
+A conflict a sub-agent meets shows in the main chat, with the agent named. An agent whose tool list leaves the plugin's tools out reports nothing, and nothing breaks. With `claude -p` the final reply opens with a **Prompt conflict:** line and the list keeps the entry; `claude -p "/prompt-files"` prints the list.
+
+## What it costs
+
+Two tool descriptions, about 1,300 tokens, sent in the tool list. They never change, so after a chat's first request they are read from the prompt cache. Each request you type adds one short line, and a conflict adds one tool call.
+
+## Privacy
+
+No network call, no telemetry. The list is one small JSON file per entry in `~/.local/state/fix-your-prompt-files/list` (the `listDir` setting moves it), and it holds the quoted sentences of your prompt files. A log of what the plugin did stays beside it.
+
+## What it cannot do
+
+- **The model finds the conflicts, not the plugin.** No call means Claude saw none, not that there is none.
+- **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. Other models are untested.
+- **It can come after a first write.** In 1 of 5 longer tasks Claude had already written an unrelated file when it flagged; the flag still came before the file the conflict was about.
+- **It shows only conflicts that bear on the work in hand.** It does not audit your files.
+- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but cannot be mended with a press.
+
+## Development
+
+`make check` runs the tests, the type check, the plugin validation and the structure check. It needs Node and the `claude` command.
+
+## License
+
+MIT
