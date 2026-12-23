@@ -13,7 +13,7 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - headline module: the client module that plays the poster's arrival on the surface's own clock · `plugins/fix-your-prompt-files/hooks/headline.tsx`
 - `src/`: every decision, wording and measurement, without `$`; what touches files takes the `Files` interface the hooks module hands in · `plugins/fix-your-prompt-files/src/`
 - tools: `flag` reports a conflict, `improve` a better wording; the model finds both, the plugin finds none · `plugins/fix-your-prompt-files/src/tools.ts`
-- look line: the one line beside each request's first tool result, for each agent, asking whether two loaded prompts conflict · `LOOK_LINE` in `plugins/fix-your-prompt-files/src/tools.ts`
+- look line: the one line beside each request's first tool result, for each loop offered the flag tool (a sub-agent with no recorded offer gets none), naming the plugin and asking whether two loaded prompts conflict · `LOOK_LINE` in `plugins/fix-your-prompt-files/src/tools.ts`
 - entry: one conflict or wording, one JSON file · `plugins/fix-your-prompt-files/contract.d.ts`, `plugins/fix-your-prompt-files/src/entries.ts`
 - list: the directory of entries every chat on the machine shares, read afresh by a sweep that settles, closes and reopens them · `plugins/fix-your-prompt-files/src/store.ts`, `plugins/fix-your-prompt-files/src/sweep.ts`
 - side: one prompt of an entry with its change: `followed` and `ignored` for a conflict, `wording` alone for a wording · `plugins/fix-your-prompt-files/contract.d.ts`

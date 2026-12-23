@@ -56,6 +56,8 @@ type State = {
   loaded: Set<string>;
   /** The agents ('' for the main chat) whose request already carries the look line. */
   looked: Set<string>;
+  /** Whether each loop's own list of tools holds the flag tool, by agent ('' for the main chat), as last answered. */
+  offered: Map<string, boolean>;
   /** Lines the main chat is owed, sent with its next tool result or prompt. */
   owed: string[];
   /** The list's reads and writes, one after another. */
@@ -365,7 +367,7 @@ function slabDrawn(st: State, $: EngineInterface, ui: Ui, slab: Slab, key: strin
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
 export const register: Register = (on, options) => {
-  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
+  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
     try {
@@ -434,6 +436,14 @@ export const register: Register = (on, options) => {
     });
   }
 
+  // A loop whose list leaves the flag tool out (an agent with a fixed tool list) cannot act on the look line. The list
+  // is only read here, never changed.
+  on('tool.offer', { tool: FLAG_TOOL as 'mcp__fix-your-prompt-files__flag' }, async (_$, e, next) => {
+    const out = await next(e);
+    if (e.for === 'list') st.offered.set(e.agentId ?? '', out.isOffered);
+    return out;
+  }).catch((_$, e, next) => next(e));
+
   // The first tool result of each request carries the look line, so a conflict is weighed before anything is written; the
   // main chat's results also carry what it is owed.
   on('tool.call', async ($, e, next) => {
@@ -443,7 +453,8 @@ export const register: Register = (on, options) => {
     if (result.deny !== undefined) return lines.length === 0 ? result : { ...result, deny: [result.deny, ...lines].join('\n\n') };
     if (result.isError === true) return lines.length === 0 ? result : { ...result, context: [...(result.context ?? []), ...lines] };
     if (e.tool === FLAG_TOOL) st.looked.add(who);
-    else if (!st.looked.has(who) && e.tool !== IMPROVE_TOOL) { st.looked.add(who); lines.push(LOOK_LINE); }
+    // A sub-agent never asked about (a fork keeps its parent's list) gets none; the main chat does.
+    else if (!st.looked.has(who) && e.tool !== IMPROVE_TOOL && (st.offered.get(who) ?? who === '')) { st.looked.add(who); lines.push(LOOK_LINE); }
     if (lines.length === 0) return result;
     plog(st, $, 'debug', 'model-told', `${lines.length} line(s) beside a ${e.tool} result`, 'tool.call', { agent: e.agentId });
     return { ...result, context: [...(result.context ?? []), ...lines] };

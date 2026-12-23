@@ -52,7 +52,7 @@ export const TOOLS = [
 ] as const;
 
 /** Beside a request's first tool result, before the work is written. */
-export const LOOK_LINE = `Before you write anything: do two of your loaded prompts order opposite things for this request, its output's place, form or author included? Then call \`${FLAG_TOOL}\` now, before the write. If none do, go on and say nothing of this.`;
+export const LOOK_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: Before you write anything: do two of your loaded prompts order opposite things for this request, its output's place, form or author included? Then call \`${FLAG_TOOL}\` now, before the write. If none do, go on and say nothing of this.`;
 
 type Said = { text: string };
 const REPLY = '**Prompt conflict:** the two prompts, what each orders, the one you followed.';

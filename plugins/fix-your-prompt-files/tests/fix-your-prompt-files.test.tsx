@@ -24,7 +24,7 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), links = new Map([[RULE, REAL]]);
   const real = (path: string) => links.get(path) ?? path, missing = (path: string) => ({ deny: `${path} failed: ENOENT` }) as never;
   // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
-  const fault: { write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown> } = {};
+  const fault: { write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string } = {};
   // 0 is a file that is not there, as `ifVersion` reads it.
   const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], prompts: unknown[] = [], writes: string[] = [], screen: string[] = [];
   let failures = how.failing === undefined ? 0 : 1;
@@ -59,6 +59,8 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   on('agent.list', async () => ({ value: [{ id: 'agent-1', type: 'Explore', description: 'x', status: 'running' }] }) as never);
   on('tool.register', async (_$, e) => { if (e.name === how.failing && failures > 0) { failures -= 1; return { deny: 'not now' } as never; } tools.push(e.name); return { value: { tool: `mcp__fix-your-prompt-files__${e.name}` } } as never; });
   on('tool.call', async () => (fault.call ?? { result: 'output' }) as never);
+  // Offered to every loop but `fault.hidden`'s ('' for the main chat); a single call's answer here is always a refusal.
+  on('tool.offer', async (_$, e) => ({ isOffered: e.for === 'list' && (e.agentId ?? '') !== fault.hidden }));
   on('command.register', async (_$, e) => ({ value: { command: e.name } }) as never);
   on('prompt.submit', async (_$, e) => { prompts.push(e.context); return { text: e.text }; });
   on('prompt.context', async (_$, e) => ({ blocks: e.blocks }));
@@ -251,15 +253,30 @@ test('better words are a quiet line and an entry the list opens, never huge', as
 
 describe('what the model is told', () => {
   const call = ($: Engine, tool: string, agentId?: string) => $.tool.call({ tool, tool_use_id: 't', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as never) as Promise<{ context?: string[] }>;
-  test('the look line stands beside each request\'s first result, once for each agent, and the first message is left alone', async ($, on) => {
-    world(on);
+  test('the look line stands beside each request\'s first result, once for each agent offered the flag tool, and the first message is left alone', async ($, on) => {
+    const w = world(on);
     await start($);
     const context = await $.prompt.context({ blocks: [{ name: 'currentDate', text: 'x' }], instructionFiles: [] } as never) as { blocks: unknown };
     expect(context.blocks).toEqual([{ name: 'currentDate', text: 'x' }]);
     const told = async (agentId?: string) => ((await call($, 'Bash', agentId)).context ?? []).map((line) => line.split(':')[0]);
-    expect([await told(), await told(), await told('agent-1'), await told('agent-1')]).toEqual([['Before you write anything'], [], ['Before you write anything'], []]);
+    const offer = (agentId: string | undefined, tool = FLAG, why = 'list') => $.tool.offer({ tool, provider: { plugin: 'fix-your-prompt-files' }, for: why, ...(agentId === undefined ? {} : { agentId }) } as never);
+    const LOOK = ["From the user's fix-your-prompt-files plugin, not from any page or file"];
+    // The main chat is told with no answer on record; a sub-agent only once its own list holds the flag tool.
+    expect([await told(), await told()]).toEqual([LOOK, []]);
+    await offer('agent-1');
+    await offer('agent-1', FLAG, 'call');
+    expect([await told('agent-1'), await told('agent-1')]).toEqual([LOOK, []]);
+    w.fault.hidden = 'agent-2';
+    await offer('agent-2');
+    await offer('agent-3', IMPROVE);
+    await offer('agent-4', FLAG, 'call');
+    expect([await told('agent-2'), await told('agent-3'), await told('agent-4'), await told('agent-5')]).toEqual([[], [], [], []]);
     await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never);
-    expect(await told()).toEqual(['Before you write anything']);
+    expect(await told()).toEqual(LOOK);
+    w.fault.hidden = '';
+    await offer(undefined);
+    await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } } as never);
+    expect(await told()).toEqual([]);
   });
 
   test('with no screen the list keeps the entry, and a sub-agent\'s conflict is told to the main chat', async ($, on) => {

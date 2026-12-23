@@ -85,7 +85,7 @@ No network call, no telemetry. The list is one small JSON file per entry in `~/.
 ## What it cannot do
 
 - **The model finds the conflicts, not the plugin.** No call means Claude saw none, not that there is none.
-- **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. Other models are untested.
+- **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. The reminder line was reworded after those runs: with today's words it flagged 6 of 6 plain conflicts again, and the subtle ones were not rerun. Other models are untested.
 - **It can come after a first write.** In 1 of 5 longer tasks Claude had already written an unrelated file when it flagged; the flag still came before the file the conflict was about.
 - **It shows only conflicts that bear on the work in hand.** It does not audit your files.
 - **A prompt with no file** (a system prompt given on the command line) is named and quoted, but cannot be mended with a press.
