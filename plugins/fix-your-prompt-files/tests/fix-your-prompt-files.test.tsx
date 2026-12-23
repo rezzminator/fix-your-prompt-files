@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
-import { describe, expect, mock, test, type Engine } from 'claude-code/testing';
+import { describe, expect, mock, type Engine } from 'claude-code/testing';
+import { test } from './untimed';
 
 // Run with `claude plugin test plugins/fix-your-prompt-files`: `on` here sits beneath the plugin and stands for the engine.
 
@@ -25,7 +26,7 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
   const fault: { write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown> } = {};
   // 0 is a file that is not there, as `ifVersion` reads it.
-  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], prompts: unknown[] = [], writes: string[] = [];
+  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], prompts: unknown[] = [], writes: string[] = [], screen: string[] = [];
   let failures = how.failing === undefined ? 0 : 1;
   on('fs.read', async (_$, e) => { const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
   on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
@@ -63,14 +64,14 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   on('prompt.context', async (_$, e) => ({ blocks: e.blocks }));
   on('ui.notify', async (_$, e) => { notes.push(e.text); return { value: { isSent: true, channel: 'x' } } as never; });
   on('ui.open', async (_$, e) => { opened.push(e.id); return { value: { isPlaced: true } } as never; });
-  on('ui.log', async () => ({ value: undefined }) as never);
+  on('ui.log', async (_$, e) => { screen.push(JSON.stringify(e)); return { value: undefined } as never; });
   on('ui.invalidate', async () => ({ value: undefined }) as never);
   on('ui.render', async ($, e) => { const { Box } = $.ui.resolve(e); return <Box />; });
   /** A write from outside the plugin's own call: another chat's, or a person's. */
   const put = (path: string, data: string) => { const next = version(path) + 1; files.set(path, data); versions.set(path, next); };
   const entries = () => [...files].filter(([path]) => path.startsWith(LIST) && path.endsWith('.json')).map(([, text]) => JSON.parse(text) as Listed);
   const change = (over: (entry: Listed) => Partial<Listed>) => { const [one] = entries(); put(`${LIST}/${one!.id}.json`, JSON.stringify({ ...one, ...over(one!) })); };
-  return { files, tools, notes, opened, prompts, writes, entries, fault, put, change };
+  return { files, tools, notes, opened, prompts, writes, screen, entries, fault, put, change };
 }
 
 type Listed = { id: string; state: string; times: number; last: number; isSeen: boolean; agent?: string; moved?: boolean; pending?: unknown; written?: Record<string, unknown>; sides: Record<string, { path?: string; order: string; change: { old: string; new: string } }> };
@@ -497,4 +498,5 @@ test('a list directory that is not whole is never used', async ($, on) => {
   await start($);
   await flag($);
   expect([...w.files.keys()].filter((path) => path.endsWith('.json')).map((path) => path.split('/').slice(0, -1).join('/'))).toEqual([LIST]);
+  expect(w.screen.filter((line) => line.includes('refused')).map((line) => line.includes(`the list directory is refused, ${LIST} is used instead: FIX_YOUR_PROMPT_FILES_LIST_DIR \\\"mine\\\" is not an absolute path`))).toEqual([true]);
 });

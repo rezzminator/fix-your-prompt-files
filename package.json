@@ -5,18 +5,19 @@
   "description": "A Claude Code plugin that shows when two loaded prompt files order opposite things, and mends either file with one press.",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22.12" },
   "scripts": {
     "test": "vitest run --dir tests && npm run test:hooks",
     "test:unit": "vitest run --dir tests",
     "test:hooks": "command -v claude >/dev/null 2>&1 || { echo 'NOT RUN: missing claude'; exit 3; }; claude plugin test plugins/fix-your-prompt-files",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.hooks.json",
     "validate:plugin": "command -v claude >/dev/null 2>&1 || { echo 'NOT RUN: missing claude'; exit 3; }; claude plugin validate --strict plugins/fix-your-prompt-files",
+    "release:check": "scripts/release-check.sh",
     "check:structure": "node scripts/check-structure.mjs"
   },
   "devDependencies": {
-    "@types/node": "22.20.5",
-    "typescript": "5.9.3",
-    "vitest": "4.1.11"
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   }
 }

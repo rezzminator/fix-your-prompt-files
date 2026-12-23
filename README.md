@@ -4,7 +4,7 @@
 
 **Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in huge letters, and mends either file with one press.**
 
-[![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![version](https://img.shields.io/badge/version-0.1.0-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
 
 <img src="assets/prompt-conflict.png" alt="A poster over the prompt, split by a crack: PROMPT on yellow with the order Claude followed, CONFLICT on black with the order it ignored, a fix under each" width="900">
 
@@ -24,11 +24,16 @@
 ## Install
 
 ```text
-/plugin marketplace add rezzminator/fix-your-prompt-files
-/plugin install fix-your-prompt-files@fix-your-prompt-files
+/plugin marketplace add rezzminator/professor
+/plugin install fix-your-prompt-files@professor
 ```
 
 Then start a new chat. Nothing to set up.
+
+> **Early access.** This plugin is built on Claude Code's function hooks,
+> an early-access surface that may change between releases. It is tested on
+> Claude Code 2.1.353, the version CI pins: `CLAUDE_CODE_VERSION` in
+> [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
 
 ## Keys
 
@@ -43,6 +48,16 @@ Click a button, or press `ctrl+x` `tab` and then its letter; `esc` goes back to 
 | `l` | Open the list |
 
 `/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file, and a fix opens again if the old words come back. The list says how many entries it could not read.
+
+## Options
+
+Set the option in `/plugin` → fix-your-prompt-files → options, or with the environment variable, which wins:
+
+| Option | Variable | Default | What it does |
+| --- | --- | --- | --- |
+| `listDir` | `FIX_YOUR_PROMPT_FILES_LIST_DIR` | `~/.local/state/fix-your-prompt-files/list` | Where the list is kept: an absolute path or one starting with `~`. |
+
+A blank value counts as unset; any other value is logged and the default applies.
 
 ## What a press does to your file
 

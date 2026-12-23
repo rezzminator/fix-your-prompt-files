@@ -5,6 +5,7 @@ import { changeCheck, pressApply, type PressAsk, type Report } from '../src/appl
 import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
 import { crackPixels, headlinePixels, pixelRuns, type PixelRun } from '../src/headline';
 import { cardRows, listParts, listText, quietRow, quietText } from '../src/list';
+import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
 import { checkKey, crackFrom, posterOf, titleGrounds, type Slab } from '../src/poster';
@@ -23,7 +24,6 @@ const NAME = 'fix-your-prompt-files';
 const PANE = 'prompt-files';
 const PANE_TITLE = 'Prompt files';
 const COMMAND = 'prompt-files';
-const DEFAULT_LIST_DIR = '~/.local/state/fix-your-prompt-files/list';
 /** Quiet lines on screen at once. */
 const QUIET_MOST = 3;
 const FALLBACK_COLUMNS = 100;
@@ -373,17 +373,11 @@ export const register: Register = (on, options) => {
       if (home !== undefined) st.home = home.replace(/\/+$/, '');
       st.cwd = e.cwd;
       if (config !== undefined && config !== '') st.config = config; else if (st.home !== undefined) st.config = `${st.home}/.claude`;
-      const given = await $.env.get('FIX_YOUR_PROMPT_FILES_LIST_DIR') ?? (options as { listDir?: unknown }).listDir;
-      const wanted = typeof given === 'string' && given.trim() !== '' ? given.trim() : DEFAULT_LIST_DIR;
-      const at = (path: string) => path.replace(/^~(?=\/|$)/, st.home ?? '~').replace(/\/+$/, ''), isWhole = (path: string) => /^(\/|[A-Za-z]:)/.test(path);
-      let dir = at(wanted);
-      if (!isWhole(dir)) {
-        dir = at(DEFAULT_LIST_DIR);
-        fault(st, $, 'error', 'list-dir-refused', 'session.start', `not an absolute path: ${wanted}`, `the list directory is refused, ${dir} is used instead`);
-      }
+      const { listDir, errors } = resolveOptions(options as Readonly<Record<string, unknown>>, { [ENV.listDir]: await $.env.get('FIX_YOUR_PROMPT_FILES_LIST_DIR') }, st.home);
+      for (const error of errors) fault(st, $, 'error', 'list-dir-refused', 'session.start', error, listDir === undefined ? 'the list directory is refused' : `the list directory is refused, ${listDir} is used instead`);
       // A refused directory is never kept: every write of the list goes where this says.
-      if (!isWhole(dir)) throw new Error('no home folder to keep the list under');
-      st.listDir = dir;
+      if (listDir === undefined) throw new Error('no home folder to keep the list under');
+      st.listDir = listDir;
       await toolsRegister(st, $, 'session.start');
       await $.command.register({ name: COMMAND, description: 'The prompt conflicts and better words Claude has met, with a fix for each' });
       await inTurn(st, () => listRead(st, $));

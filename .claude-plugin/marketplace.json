@@ -1,5 +1,5 @@
 {
-  "name": "fix-your-prompt-files",
+  "name": "professor",
   "description": "See at once when two of Claude Code's loaded prompt files order opposite things, and mend either file with one press.",
   "owner": {
     "name": "rezzminator",
