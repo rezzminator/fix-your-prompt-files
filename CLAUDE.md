@@ -48,10 +48,6 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - `gh workflow run check.yml --ref {branch}` runs the `check` job on demand and gates nothing.
 - `.github/workflows/publish.yml` runs on the merge into `main`: tags the merge commit `fix-your-prompt-files--v{X.Y.Z}` and publishes the GitHub release from that version's CHANGELOG section.
 
-## Remote
-
-- No remote exists yet; the future `origin` is `https://github.com/rezzminator/fix-your-prompt-files.git`, added only on the owner's ask.
-
 # Rules
 
 ## Sacred ground
