@@ -16,9 +16,9 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - entry: one conflict or wording, one JSON file · `plugins/fix-your-prompt-files/contract.d.ts`, `plugins/fix-your-prompt-files/src/entries.ts`
 - list: the directory of entries every chat on the machine shares, read afresh by a sweep that settles, closes and reopens them · `plugins/fix-your-prompt-files/src/store.ts`, `plugins/fix-your-prompt-files/src/sweep.ts`
 - side: one prompt of an entry with its change: `followed` and `ignored` for a conflict, `wording` alone for a wording · `plugins/fix-your-prompt-files/contract.d.ts`
-- notice: a new conflict drawn small above the prompt until dismissed · `plugins/fix-your-prompt-files/src/notice.ts`
-- quiet line: the one line a wording, or a conflict dismissed or fixed before, gets instead of a notice · `plugins/fix-your-prompt-files/src/list.ts`
-- press: the user's click or key on a button; a write or an undo runs `pressApply` · `plugins/fix-your-prompt-files/src/apply.ts`
+- notice: a new conflict drawn small above the prompt until dismissed or handed over · `plugins/fix-your-prompt-files/src/notice.ts`
+- quiet line: the one line a wording, or a conflict dismissed, fixed or handed over before, gets instead of a notice · `plugins/fix-your-prompt-files/src/list.ts`
+- press: the user's click or key on a button; a write or an undo runs `pressApply`; a side the plugin cannot write itself (no file, or anything that keeps the write out: its words not found or found more than once, or a file that cannot be read or safely written) is handed over to Claude as a prompt by `pressHand`, the entry closing at once and opening again with the reason when the chat refuses the prompt or ends before taking it · `plugins/fix-your-prompt-files/src/apply.ts`
 - backup: the prompt file's bytes from before the last change, `{id}.backup` beside the entry · `plugins/fix-your-prompt-files/src/store.ts`
 - kit test: the function-hook test on the `claude plugin test` kit, driving presses and the shared list end to end · `plugins/fix-your-prompt-files/tests/fix-your-prompt-files.test.tsx`
 - unit tests: vitest, one file per concern · `tests/`

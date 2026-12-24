@@ -2,7 +2,7 @@
 
 # fix-your-prompt-files
 
-**Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in a short notice above the prompt, and fixes either file with one press.**
+**Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in a short notice above the prompt, and fixes either file with one press, or hands the fix to Claude where it cannot write it.**
 
 [![version](https://img.shields.io/badge/version-0.1.1-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
 
@@ -12,11 +12,11 @@
 
 ## What you see
 
-1. **The notice.** Before the work the conflict touches is written, a notice appears above the prompt: the order Claude followed, its file and line, and why; then the order it ignored. It stays until you dismiss it, in the colours of your theme, and takes less room in a short terminal.
+1. **The notice.** Before the work the conflict touches is written, a notice appears above the prompt: the order Claude followed, its file and line, and why; then the order it ignored. It stays until you dismiss it or a press settles it, in the colours of your theme, and takes less room in a short terminal.
 2. **Two ways to settle it.** Claude chose right? `Yes` changes the ignored file. You wanted the other one? `No` changes the followed file. The whole change stands under its button (a short terminal shows it at the first press), marked like an editor's pen: words that stay dim, words that go struck through, words that come bold.
-3. **Fixed.** One press writes the change, one more press takes it back.
+3. **Fixed.** One press writes the change, one more press takes it back. Where the plugin cannot write it, because the prompt has no file, its words are not found there exactly once, or the file cannot be safely written, the button reads `have Claude fix it`: the press hands the change to Claude in this chat and closes the entry.
 4. **A card in the transcript** where Claude met the conflict; it says whether it is fixed by now.
-5. **One quiet line** when a conflict you dismissed or fixed turns up again, in any chat. Until then each new chat that meets it shows the notice again.
+5. **One quiet line** when a conflict you dismissed, fixed or handed to Claude turns up again, in any chat. Until then each new chat that meets it shows the notice again.
 6. **Better words, quietly.** A prompt that left Claude to guess, was out of date or cost steps for nothing gets one line and a suggestion, never a notice.
 
 <img src="assets/fixed.png" alt="The same notice with a green bar: Fixed, the file and line written, the changed words marked, and that Claude knows it now" width="900">
@@ -37,15 +37,19 @@ Then start a new chat. Nothing to set up.
 
 ## Keys
 
-Click a button, or press `ctrl+x` `tab` and then its letter; `esc` goes back to the prompt.
+Click a button, or press `ctrl+x` and then its letter, straight from the prompt: what you have typed stays, and a running turn goes on.
 
 | Key | On the notice |
 |---|---|
-| `a` | Yes: change the ignored file. In a short terminal the first press shows the change, the second writes it. |
-| `b` | No: change the followed file |
-| `x` | Dismiss |
+| `f` | Yes: change the ignored file. In a short terminal the first press shows the change, the second writes it. |
+| `n` | No: change the followed file, the same way |
+| `q` | Dismiss, go back from one shown change, or clear a quiet line |
 | `u` | Undo a change just written |
 | `l` | Open the list |
+
+Your own key binding on `ctrl+x` and one of these letters wins: then `ctrl+x` `tab` puts the keys on the notice, where the letter alone presses, and `esc` goes back to the prompt.
+
+In the list, click an entry to open it. By keyboard, the list must hold the keys: `ctrl+x` `l` with an empty prompt gives them to it, `tab` and `enter` open an entry, and its buttons then show the letters that press them. A button whose change is not all on screen yet reads `shows it all first`: the press scrolls on, and writes or hands over only once the whole change has been in the window. `esc` closes the list.
 
 `/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file, and a fix opens again if the old words come back. The list says how many entries it could not read.
 
@@ -62,10 +66,11 @@ A blank value counts as unset; any other value is logged and the default applies
 ## What a press does to your file
 
 - Nothing is ever written without your press, and the whole change is on screen first.
-- It writes only where the quoted old words stand exactly once in the file, and only to a `.md`, `.mdc`, `.markdown` or `.txt` file. Otherwise it says why it cannot, and shows you the words to change by hand.
+- It writes only where the quoted old words stand exactly once in the file, and only to a `.md`, `.mdc`, `.markdown` or `.txt` file. Otherwise it says why it cannot, and the button hands the change to Claude instead.
 - A file Claude named by its path is that file or none: no other file is written in its place.
 - A press writes exactly what you saw. If the entry or the file changed since, nothing is written and it asks you to press again.
 - Before the file is touched, its bytes are saved beside the list entry (`{id}.backup`). A write that fails puts them back; if that fails too, the message names the saved file. A chat that dies half way leaves it for the next one to settle.
+- A handed change sends one prompt to this chat, and only by your press: the prompt that was wrong, its old and new words, and the finding. It asks Claude to find the file the words came from and change it by your project's own rules, or to say in one line that no file exists. A prompt the chat refuses, or ends before taking, opens the entry again with the reason. The plugin does not check what Claude did; if the conflict turns up again, the entry is open again.
 - A symbolic link stays a link: the file it leads to is changed.
 - Undo puts the old words back and keeps every later edit elsewhere in the file. If the text right around the change has moved on, it refuses.
 - The chat is told what now stands in the file. Other open chats read it when they next load the file.
@@ -88,7 +93,7 @@ No network call, no telemetry. The list is one small JSON file per entry in `~/.
 - **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. The reminder line was reworded after those runs: with today's words it flagged 6 of 6 plain conflicts again, and the subtle ones were not rerun. Other models are untested.
 - **It can come after a first write.** In 1 of 5 longer tasks Claude had already written an unrelated file when it flagged; the flag still came before the file the conflict was about.
 - **It shows only conflicts that bear on the work in hand.** It does not audit your files.
-- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but no press writes a fix for it: the new words are only copied to the clipboard.
+- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but the plugin cannot write it: the press hands the change to Claude, who may find that no file holds it.
 
 ## Development
 

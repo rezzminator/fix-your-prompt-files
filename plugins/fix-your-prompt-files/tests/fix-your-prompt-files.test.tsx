@@ -24,13 +24,13 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), links = new Map([[RULE, REAL]]);
   const real = (path: string) => links.get(path) ?? path, missing = (path: string) => ({ deny: `${path} failed: ENOENT` }) as never;
   // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
-  const fault: { write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string } = {};
+  const fault: { hangs?: boolean; write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string; drop?: string } = {};
   // 0 is a file that is not there, as `ifVersion` reads it.
-  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], prompts: unknown[] = [], writes: string[] = [], screen: string[] = [], titles: unknown[] = [];
+  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], order: string[] = [], prompts: unknown[] = [], sent: { text: string }[] = [], writes: string[] = [], screen: string[] = [], runs: string[] = [], titles: unknown[] = [];
   let failures = how.failing === undefined ? 0 : 1;
   on('fs.read', async (_$, e) => { const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
   on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
-  on('fs.list', async (_$, e) => { const inside = [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)); if (inside.length === 0) return missing(e.path); return { value: inside.map((path) => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false })) } as never; });
+  on('fs.list', async (_$, e) => { order.push('read'); const inside = [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)); if (inside.length === 0) return missing(e.path); return { value: inside.map((path) => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false })) } as never; });
   on('fs.write', async (_$, e) => {
     const { path, text, base64, ifVersion } = e as unknown as { path: string; text?: string; base64?: string; ifVersion?: number }, bytes = base64 ?? (e as unknown as { data?: { base64?: string } }).data?.base64;
     if (links.has(path)) return { deny: 'a conditional write follows no link' } as never;
@@ -50,7 +50,7 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
     files.delete(e.path);
     return { value: ifVersion === undefined ? undefined : { isDeleted: true, version: 0 } } as never;
   });
-  on('process.run', async () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never);
+  on('process.run', async (_$, e) => (runs.push(...((e as { argv?: string[] }).argv ?? [])), { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never);
   on('session.id', async () => ({ value: 'sess-1' }) as never);
   on('session.surfaces', async () => ({ value: how.surfaces ?? ['terminal'] }) as never);
   on('session.start', async (_$, e) => ({ cwd: e.cwd }));
@@ -62,10 +62,10 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   // Offered to every loop but `fault.hidden`'s ('' for the main chat); a single call's answer here is always a refusal.
   on('tool.offer', async (_$, e) => ({ isOffered: e.for === 'list' && (e.agentId ?? '') !== fault.hidden }));
   on('command.register', async (_$, e) => ({ value: { command: e.name } }) as never);
-  on('prompt.submit', async (_$, e) => { prompts.push(e.context); return { text: e.text }; });
+  on('prompt.submit', async (_$, e) => { prompts.push(e.context); if (e.origin.kind === 'plugin') { sent.push({ text: e.text }); if (fault.drop !== undefined) return { drop: fault.drop }; if (fault.hangs === true) await new Promise(() => undefined); } return { text: e.text }; });
   on('prompt.context', async (_$, e) => ({ blocks: e.blocks }));
   on('ui.notify', async (_$, e) => { notes.push(e.text); titles.push((e as { title?: string }).title); return { value: { isSent: true, channel: 'x' } } as never; });
-  on('ui.open', async (_$, e) => { opened.push(e.id); return { value: { isPlaced: true } } as never; });
+  on('ui.open', async (_$, e) => { opened.push(e.id); order.push('open'); return { value: { isPlaced: true } } as never; });
   on('ui.log', async (_$, e) => { screen.push(JSON.stringify(e)); return { value: undefined } as never; });
   on('ui.invalidate', async () => ({ value: undefined }) as never);
   on('ui.render', async ($, e) => { const { Box } = $.ui.resolve(e); return <Box />; });
@@ -73,7 +73,7 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   const put = (path: string, data: string) => { const next = version(path) + 1; files.set(path, data); versions.set(path, next); };
   const entries = () => [...files].filter(([path]) => path.startsWith(LIST) && path.endsWith('.json')).map(([, text]) => JSON.parse(text) as Listed);
   const change = (over: (entry: Listed) => Partial<Listed>) => { const [one] = entries(); put(`${LIST}/${one!.id}.json`, JSON.stringify({ ...one, ...over(one!) })); };
-  return { files, tools, notes, opened, prompts, writes, screen, titles, entries, fault, put, change };
+  return { order, runs, files, tools, notes, opened, prompts, sent, writes, screen, titles, entries, fault, put, change };
 }
 
 type Listed = { id: string; state: string; times: number; last: number; isSeen: boolean; agent?: string; moved?: boolean; pending?: unknown; written?: Record<string, unknown>; sides: Record<string, { path?: string; order: string; change: { old: string; new: string } }> };
@@ -171,13 +171,14 @@ describe('a conflict', () => {
     expect(w.entries().map((entry) => entry.agent)).toEqual(['Explore']);
   });
 
-  test('with a prompt no file holds says so and offers the words instead', async ($, on) => {
+  test('with a prompt no file holds says so and offers it to Claude instead', async ($, on) => {
     world(on);
     await start($);
     await flag($, { dropped_source: 'system prompt', dropped_order: 'An order of its own.', fix_dropped: { old: 'of its own', new: 'of ours' } });
     const band = await look($);
-    expect(band.buttons).toEqual(['copy/ignored', 'write/followed', 'dismiss', 'list']);
-    expect(band.text).toContain('cannot write it: no file found for “system prompt”');
+    expect(band.buttons).toEqual(['hand/ignored', 'write/followed', 'dismiss', 'list']);
+    expect(band.text).toContain('Yes, have Claude fix it');
+    expect(band.text).toContain('cannot be written here: no file found for “system prompt”');
   });
 });
 
@@ -304,6 +305,157 @@ async function flagged($: Engine, on: On, how: Parameters<typeof world>[1] = {})
   const id = w.entries()[0]!.id;
   return { w, id, entry: `${LIST}/${id}.json`, backup: `${LIST}/${id}.backup` };
 }
+
+const NO_FILE = { dropped_source: "the parent's brief", dropped_order: 'An order of its own.', fix_dropped: { old: 'of its own', new: 'of ours' } };
+const HANDED = `The user pressed “Yes, have Claude fix it” in the fix-your-prompt-files plugin: a prompt needs new words, and the plugin cannot write them itself (no file found for “the parent's brief”).
+
+The prompt that was wrong: the parent's brief
+Its order: “An order of its own.”
+The order it disagrees with, from /size-report (/w/.claude/commands/size-report.md): “Write the list as plain text.”
+The finding: Claude followed /size-report (/w/.claude/commands/size-report.md), because: You typed it.
+The user's decision: that was right, so this prompt changes.
+Old words: “of its own”
+New words: “of ours”
+
+Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project's own rules for prompt files. If no file holds them, change nothing and say so in one line.`;
+
+describe('a press on a change the plugin cannot write', () => {
+  test('hands it to Claude once, closes the entry and takes the notice down', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($, NO_FILE);
+    const { id } = w.entries()[0]!;
+    expect(w.sent).toEqual([]);
+    const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never);
+    await ui.drawn();
+    // Both presses are made on the one drawing: the second meets an entry already closed.
+    await Promise.all([0, 1].map(() => $.ui.press({ plugin: 'fix-your-prompt-files', key: `hand/${id}/ignored` })));
+    await ui.unmount();
+    expect(w.sent).toEqual([{ text: HANDED }]);
+    expect([w.entries()[0]!.state, w.entries()[0]!.isSeen, w.writes, (await look($)).buttons]).toEqual(['handed', true, [], []]);
+    expect((await look($, 'Pane')).text).toContain('handed to Claude');
+  });
+
+  test('settles a write another chat left half done before handing over', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($, NO_FILE);
+    const { id } = w.entries()[0]!;
+    w.put(`${LIST}/${id}.backup`, RULE_TEXT);
+    const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never);
+    await ui.drawn();
+    w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } }));
+    await $.ui.press({ plugin: 'fix-your-prompt-files', key: `hand/${id}/ignored` });
+    await ui.unmount();
+    expect([w.sent.length, w.entries()[0]!.state, w.entries()[0]!.pending]).toEqual([1, 'handed', undefined]);
+  });
+
+  test('is not handed over while an earlier write is unsettled, and says so', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($, NO_FILE);
+    const { id } = w.entries()[0]!;
+    w.put(`${LIST}/${id}.backup`, RULE_TEXT);
+    const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never);
+    await ui.drawn();
+    // The file holds neither side of the write, and the record is too new to drop.
+    w.put(REAL, '# Another text\n');
+    w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1_800_000_000_000 } }));
+    await $.ui.press({ plugin: 'fix-your-prompt-files', key: `hand/${id}/ignored` });
+    await ui.unmount();
+    expect([w.sent, w.entries()[0]!.state]).toEqual([[], 'open']);
+    expect((await look($)).text).toContain('an earlier write to it is not settled yet');
+  });
+
+  test('opens the entry again, with the reason, when the chat does not take the prompt', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($, NO_FILE);
+    w.fault.drop = 'the chat is stopped';
+    await press($, `hand/${w.entries()[0]!.id}/ignored`);
+    const band = await look($);
+    expect([w.sent.length, w.entries()[0]!.state, band.buttons]).toEqual([1, 'open', ['hand/ignored', 'write/followed', 'dismiss', 'list']]);
+    expect(band.text).toContain('Not handed over: the chat is stopped');
+    // A refusal is no fault of the plugin: its row stays below warning.
+    await $.session.end({ reason: 'other', sessionId: 'sess-1' } as never);
+    const rows = w.runs.filter((arg) => arg.startsWith('{"ts"')).map((row) => JSON.parse(row) as { event: string; level: string });
+    expect(rows.filter((row) => row.event === 'hand-dropped' || row.event === 'hand-failed').map((row) => [row.event, row.level])).toEqual([['hand-dropped', 'info']]);
+  });
+
+  test('opens the entry again when the chat ends with the prompt still queued', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($, NO_FILE);
+    w.fault.hangs = true;
+    await press($, `hand/${w.entries()[0]!.id}/ignored`);
+    expect(w.entries()[0]!.state).toBe('handed');
+    await $.session.end({ reason: 'other', sessionId: 'sess-1' } as never);
+    expect(w.entries()[0]!.state).toBe('open');
+  });
+
+  test('sends nothing when another chat changed the words since they were drawn', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($, NO_FILE);
+    const { id } = w.entries()[0]!;
+    // Each press is made on the drawing from before the other chat's change: its new words, then its old ones.
+    for (const change of [{ old: 'of its own', new: 'of theirs' }, { old: 'its own', new: 'of theirs' }]) {
+      const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never);
+      await ui.drawn();
+      w.change((one) => ({ sides: { ...one.sides, ignored: { ...one.sides.ignored!, change } } }));
+      await $.ui.press({ plugin: 'fix-your-prompt-files', key: `hand/${id}/ignored` });
+      await ui.unmount();
+      expect([w.sent, w.entries()[0]!.state]).toEqual([[], 'open']);
+      expect((await look($)).text).toContain('It changed since it was drawn');
+    }
+  });
+});
+
+test('the list is asked for before it is read, so a key still counts as the person asking', async ($, on) => {
+  const w = world(on);
+  await start($);
+  await flag($);
+  w.order.length = 0;
+  await press($, 'list');
+  expect([w.order[0], w.order.includes('read')]).toEqual(['open', true]);
+});
+
+test('a press in a short list writes only once the whole change has been in its window', async ($, on) => {
+  const w = world(on);
+  await start($);
+  await flag($);
+  const id = w.entries()[0]!.id;
+  await press($, `fold/${id}`, 'Pane');
+  // Where the button stands, and how many rows its change takes, are read off a window that shows everything.
+  const at = site('Pane', 'terminal'), whole = await $.ui.mount(at as never), rows = (await whole.drawn() as unknown as Drawn).children!;
+  const y = rows.findIndex((row) => seen(row).buttons.includes('write/ignored'));
+  await whole.unmount();
+  // Opening the list again forgets what was shown.
+  await press($, 'list');
+  const pressAt = async (offset: number): Promise<void> => {
+    const ui = await $.ui.mount({ ...at, props: { ...at.props, scroll: { offset, bodyRows: 1 } } } as never);
+    await ui.drawn();
+    await $.ui.press({ plugin: 'fix-your-prompt-files', key: `write/${id}/ignored` });
+    await ui.unmount();
+  };
+  // A window of one row on the button alone writes nothing; each row of the change then has to pass through it.
+  await pressAt(y);
+  expect(w.writes).toEqual([]);
+  for (let row = y + 1; row < rows.length && w.writes.length === 0; row += 1) await pressAt(row);
+  expect([w.writes, w.files.get(REAL)]).toEqual([[REAL], FIXED]);
+});
+
+test('the list shows its letters only while it has the keys', async ($, on) => {
+  const { id } = await flagged($, on);
+  await press($, 'list');
+  await press($, `fold/${id}`, 'Pane');
+  const pane = async (isFocused: boolean) => {
+    const at = site('Pane', 'terminal'), ui = await $.ui.mount({ ...at, props: { ...at.props, isFocused } } as never), out = seen(await ui.drawn());
+    await ui.unmount();
+    return out;
+  };
+  expect([(await pane(false)).keys, (await pane(true)).keys]).toEqual([[], ['f', 'n']]);
+});
 
 describe('a press writes only what was drawn', () => {
   test('another chat\'s newer words are shown first, and written by the next press', async ($, on) => {
@@ -458,7 +610,7 @@ test('a file named outright is kept though misquoted, and no other loaded file t
   expect(w.entries()[0]!.sides.ignored!.path).toBe(RULE);
   const band = await look($);
   expect(band.text).toContain('its words were not found in rules/reports.md');
-  expect(band.buttons).toEqual(['copy/ignored', 'write/followed', 'dismiss', 'list']);
+  expect(band.buttons).toEqual(['hand/ignored', 'write/followed', 'dismiss', 'list']);
 });
 
 test('two differing installs of a plugin leave nothing to write', async ($, on) => {
@@ -469,7 +621,7 @@ test('two differing installs of a plugin leave nothing to write', async ($, on) 
   await flag($, { followed_source: '/acme:review' });
   const band = await look($);
   expect(band.text).toContain('two installs of the acme plugin differ');
-  expect(band.buttons).toEqual(['write/ignored', 'copy/followed', 'dismiss', 'list']);
+  expect(band.buttons).toEqual(['write/ignored', 'hand/followed', 'dismiss', 'list']);
 });
 
 for (const [what, result] of [['failed', { result: 'boom', isError: true }], ['refused', { deny: 'not allowed' }]] as const) {
@@ -491,7 +643,7 @@ test('quiet lines give their key to the top one alone', async ($, on) => {
   for (const [call, old] of [['q1', 'the list'], ['q2', 'plain text']] as const) await $.tool.run({ tool: IMPROVE, tool_use_id: call, source: '/size-report', cost: 'It named no order.', old, new: 'the sorted list' } as never);
   const quiet = await look($);
   expect(quiet.buttons).toEqual(['open', 'hush', 'open', 'hush']);
-  expect(quiet.keys).toEqual(['x']);
+  expect(quiet.keys).toEqual(['q']);
 });
 
 test('a list directory that is not whole is never used', async ($, on) => {

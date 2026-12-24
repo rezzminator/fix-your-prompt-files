@@ -57,7 +57,7 @@ export type PromptEntry = {
   last: number;
   /** How often chats met it. */
   times: number;
-  /** The person dismissed it or fixed it: met again, it is one quiet line. */
+  /** The person dismissed it, fixed it or handed it to Claude: met again, it is one quiet line. */
   isSeen: boolean;
   /** Why the followed prompt won; empty for a wording. */
   why: string;
@@ -65,7 +65,8 @@ export type PromptEntry = {
   sides: Partial<Record<PromptSideName, PromptSide>>;
   /** The type of the sub-agent that met it; absent for the main chat. */
   agent?: string;
-  state: 'open' | 'fixed' | 'gone';
+  /** `handed`: the person's press gave the fix to Claude; met again, it is open again. */
+  state: 'open' | 'fixed' | 'gone' | 'handed';
   written?: PromptWritten;
   pending?: PromptPending;
   /** Fixed, but the written words no longer stand as they were written. */

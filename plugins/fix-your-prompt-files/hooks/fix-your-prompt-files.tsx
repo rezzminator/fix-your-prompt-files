@@ -1,23 +1,23 @@
 import { atom, read, update } from 'claude-code';
-import type { EngineInterface, Register, RenderElement, UiPressArgument } from 'claude-code';
+import type { EngineInterface, Register, RenderElement } from 'claude-code';
 import type { PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
-import { changeCheck, pressApply, type PressAsk, type Report } from '../src/apply';
+import { changeCheck, pressApply, pressHand, type PressAsk, type Report } from '../src/apply';
 import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
-import { cardRows, listParts, listText, quietRows, quietText } from '../src/list';
+import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '../src/list';
 import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
-import { checkKey, noticeOf } from '../src/notice';
+import { checkKey, fixLabel, KEYS, letterPress, noticeOf } from '../src/notice';
 import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
-import { entryChange, isMissing, message, type Files } from '../src/store';
+import { entryChange, entryRead, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
-import { agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, IMPROVE_ANSWER, IMPROVE_TOOL, LOOK_LINE, TOOLS } from '../src/tools';
+import { agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, handText, IMPROVE_ANSWER, IMPROVE_TOOL, LOOK_LINE, TOOLS } from '../src/tools';
 import { VERSION } from '../src/version';
 
 // Thin adapter: what is said, measured and decided lives in src/. The model reports through two tools; a finding becomes
 // one JSON file in the list directory every chat on the machine shares, and shows here: a new conflict as the notice
 // until it is dismissed, one met again and a bad wording as one quiet line. Nothing is written to a prompt file but by a
-// press on the button that stands under the whole change.
+// press on the button that stands under the whole change; a change it cannot write is handed to Claude, by a press too.
 
 const NAME = 'fix-your-prompt-files';
 const PANE = 'prompt-files';
@@ -47,6 +47,10 @@ type State = {
   cwd: string;
   /** Rows the band above the prompt was last given. */
   bandRows: number;
+  /** The buttons now drawn above the prompt, by letter: what `ctrl+x` and a letter presses. */
+  keys: Map<string, Press>;
+  /** Whether this chat has opened the list. */
+  isListed: boolean;
   /** The tools not registered yet, in their fixed order, and whether a late try was spent on them. */
   toolsDue: readonly (typeof TOOLS)[number][];
   isRetried: boolean;
@@ -56,8 +60,12 @@ type State = {
   looked: Set<string>;
   /** Whether each loop's own list of tools holds the flag tool, by agent ('' for the main chat), as last answered. */
   offered: Map<string, boolean>;
+  /** Entries handed over whose prompt the chat has not taken yet. */
+  handing: Set<PromptEntry>;
   /** Lines the main chat is owed, sent with its next tool result or prompt. */
   owed: string[];
+  /** The rows of each listed change that a window of the list has shown, since it was last opened. */
+  seen: Map<string, Set<number>>;
   /** The list's reads and writes, one after another. */
   work: Promise<unknown>;
   logWork: Promise<void>;
@@ -171,6 +179,8 @@ async function listRead(st: State, $: EngineInterface, pressed?: string): Promis
 
 const say = ($: EngineInterface, id: string, text: string | undefined): Promise<unknown> => update($, SAID, ({ [id]: _, ...said }) => (text === undefined ? said : { ...said, [id]: text }));
 
+const quietAdd = ($: EngineInterface, id: string, text: string): Promise<unknown> => update($, QUIET, (quiet) => [{ id, text }, ...quiet.filter((line) => line.id !== id)].slice(0, QUIET_MOST));
+
 /** Registers the tools still due, one after the other: their order is part of what the prompt cache holds. */
 async function toolsRegister(st: State, $: EngineInterface, where: string): Promise<void> {
   for (const tool of st.toolsDue) {
@@ -263,7 +273,7 @@ async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, ca
     }
   } else {
     const { id } = entry, text = quietText(entry, !isNew && met?.isOther === true, (one) => pathText(one, st));
-    await update($, QUIET, (quiet) => [{ id, text }, ...quiet.filter((line) => line.id !== id)].slice(0, QUIET_MOST));
+    await quietAdd($, id, text);
   }
   return { entry, isRepeat: !isNew };
 }
@@ -288,27 +298,109 @@ async function changePress(st: State, $: EngineInterface, press: Press & { does:
   await say($, press.id, out.said);
 }
 
-/** `id` undefined opens the list alone. */
-async function paneOpen(st: State, $: EngineInterface, id: string | null, isFocused: boolean): Promise<void> {
-  const entries = await inTurn(st, () => listRead(st, $)), entry = entries.find((one) => one.id === id);
-  await update($, OPEN, () => entry?.id ?? null);
-  if (entry !== undefined) await checksRefresh(st, $, entry);
-  // A short terminal leaves an inline pane a few rows: there the list takes the whole window until Escape.
-  await $.ui.open({ id: PANE, title: PANE_TITLE, closeOnEscape: true, rows: 30, columns: 84, ...(st.bandRows < SHORT_ROWS ? { placement: 'full' as const } : {}), ...(isFocused ? { focus: true as const } : {}) });
+/** Hands one side's change to Claude: closed on the list first, then submitted to this chat. */
+async function handPress(st: State, $: EngineInterface, press: Press & { does: 'hand' }): Promise<void> {
+  const { id, side } = press;
+  // Read afresh first, as a write press is: a half-done write is settled before the entry is judged.
+  await listRead(st, $, id);
+  const out = await pressHand(filesOf($), st.listDir, { what: 'write', id, side, ...(press.drawn === undefined ? {} : { drawn: press.drawn }), now: await $.clock.now(), shown: pathOf(st) });
+  if (out.entry === undefined || 'said' in out) {
+    if (out.entry !== undefined) {
+      await entryShow($, out.entry);
+      await checksRefresh(st, $, out.entry);
+    }
+    if ('said' in out) await say($, id, out.said);
+    return;
+  }
+  const { entry } = out, label = fixLabel(entry, side, true, pathOf(st));
+  // Owed from here on: a chat that ends before the prompt is taken opens the entry again.
+  st.handing.add(entry);
+  // The entry is closed on disk by now: a screen that cannot be brought up to date must not keep the prompt back.
+  try {
+    await entryShow($, entry);
+    await update($, TURNED, () => null);
+    await say($, id, undefined);
+    await update($, SHOWN, (shown) => shown.filter((one) => one !== id));
+  } catch (error) { fault(st, $, 'warning', 'hand-undrawn', 'handPress', error, 'a handed change could not be drawn'); }
+  plog(st, $, 'info', 'change-handed', 'the person pressed: a change is handed to Claude', 'handPress', { id });
+  // Not awaited: a running turn may hold it back.
+  void handSend(st, $, entry, handText(entry, side, out.why, label), label);
 }
 
-async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressArgument): Promise<void> {
+/** Submits a handover; one the chat does not take opens the entry again and says why. */
+async function handSend(st: State, $: EngineInterface, entry: PromptEntry, text: string, label: string): Promise<void> {
+  try {
+    // The prompt is on screen at once: as the next turn, or queued behind the running one.
+    const sent = await $.prompt.submit({ text, consent: `Pressed “${label}”` });
+    if (sent.drop !== undefined) {
+      // A refusal is the chat's own doing (the person's interrupt, a hook), not a fault of the plugin.
+      plog(st, $, 'info', 'hand-dropped', 'the chat did not take a handed change', 'handSend', { id: entry.id, why: sent.drop });
+      await handBack(st, $, entry, sent.drop);
+    }
+  } catch (error) {
+    fault(st, $, 'warning', 'hand-failed', 'handSend', error, 'a change could not be handed to Claude');
+    await handBack(st, $, entry, message(error));
+  } finally { st.handing.delete(entry); }
+}
+
+/** Opens a handed entry Claude never got, and says why. */
+async function handBack(st: State, $: EngineInterface, entry: PromptEntry, why: string): Promise<void> {
+  const { id } = entry;
+  try {
+    const stands = await inTurn(st, async () => (await entryChange(filesOf($), st.listDir, id, (disk) => (disk?.state === 'handed' ? { ...disk, state: 'open' } : undefined))) ?? (await entryRead(filesOf($), st.listDir, id)).entry);
+    if (stands === undefined) return;
+    await entryShow($, stands);
+    // Another chat may have fixed or closed it meanwhile: then there is nothing left to hand over.
+    if (stands.state !== 'open') return;
+    if (entry.kind === 'conflict') await update($, SHOWN, (shown) => (shown.includes(id) ? shown : [id, ...shown]));
+    await say($, id, `Not handed over: ${why}`);
+  } catch (failed) { fault(st, $, 'error', 'hand-stuck', 'handSend', failed, 'a change was not handed to Claude, and its entry could not be opened again'); }
+}
+
+/** `id` null opens the list as it was left. */
+async function paneOpen(st: State, $: EngineInterface, id: string | null, isFocused: boolean): Promise<void> {
+  st.isListed = true;
+  st.seen.clear();
+  // Opened before anything is awaited: a key's hook has answered by the time the list is read, and an open after that counts
+  // as unasked, which a narrow terminal leaves undrawn. A short terminal leaves an inline pane a few rows: there the list
+  // takes the whole window until Escape.
+  const opened = $.ui.open({ id: PANE, title: PANE_TITLE, closeOnEscape: true, rows: 30, columns: 84, ...(st.bandRows < SHORT_ROWS ? { placement: 'full' as const } : {}), ...(isFocused ? { focus: true as const } : {}) });
+  const filled = async (): Promise<void> => {
+    const wanted = id ?? await read($, OPEN), entry = (await inTurn(st, () => listRead(st, $))).find((one) => one.id === wanted);
+    if (entry !== undefined) await checksRefresh(st, $, entry);
+    await update($, OPEN, () => entry?.id ?? null);
+  };
+  await Promise.all([opened, filled()]);
+}
+
+/** Brings a row of the list to the top of its window: what a button that waits does instead of writing. */
+function listScroll(st: State, $: EngineInterface, row: number): Promise<unknown> {
+  return $.ui.scroll({ to: { key: `p${row}` }, in: PANE, block: 'start' }).then(
+    (out) => { if (out.deny !== undefined) fault(st, $, 'info', 'scroll-refused', 'listScroll', out.deny, 'the list was not scrolled to the rest of a change'); },
+    (error: unknown) => fault(st, $, 'warning', 'scroll-failed', 'listScroll', error, 'the list could not be scrolled to the rest of a change'));
+}
+
+/** Runs a press, clicked or keyed; one that fails says so where it was made. */
+function pressDo(st: State, $: EngineInterface, press: Press): Promise<unknown> {
+  return pressRun(st, $, press).catch((error: unknown) => {
+    fault(st, $, 'error', 'press-failed', 'pressRun', error, `the press did not go through (${press.does})`);
+    return 'id' in press ? say($, press.id, `That did not work: ${message(error)}`) : undefined;
+  });
+}
+
+async function pressRun(st: State, $: EngineInterface, press: Press): Promise<void> {
   switch (press.does) {
     case 'write': case 'undo': return inTurn(st, () => changePress(st, $, press));
+    case 'hand': return inTurn(st, () => handPress(st, $, press));
     case 'turn': { await update($, TURNED, () => ({ id: press.id, side: press.side })); return; }
     case 'back': { await update($, TURNED, () => null); return; }
     case 'list': return paneOpen(st, $, null, true);
     case 'open': return paneOpen(st, $, press.id, true);
     case 'fold': {
       const isOpening = (await read($, OPEN)) !== press.id;
-      await update($, OPEN, () => (isOpening ? press.id : null));
       const entry = (await read($, ENTRIES)).find((one) => one.id === press.id);
       if (isOpening && entry !== undefined) await checksRefresh(st, $, entry);
+      await update($, OPEN, () => (isOpening ? press.id : null));
       return;
     }
     case 'hush': { await update($, QUIET, (quiet) => quiet.filter((line) => line.id !== press.id)); return; }
@@ -319,12 +411,6 @@ async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressA
         const entry = await entryChange(filesOf($), st.listDir, press.id, (disk) => (disk === undefined || disk.isSeen ? undefined : { ...disk, isSeen: true }));
         if (entry !== undefined) await entryShow($, entry);
       });
-    }
-    case 'copy': {
-      const side = (await read($, ENTRIES)).find((one) => one.id === press.id)?.sides[press.side];
-      if (side === undefined) return;
-      const { isCopied } = await $.ui.copy({ text: side.change.new, surface: e.surface });
-      await say($, press.id, isCopied ? 'The new words are on the clipboard.' : 'Nothing was copied: no clipboard here.');
     }
   }
 }
@@ -342,10 +428,7 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
   return rows.map((row, y) => (
     <Box key={`row${y}`} flexDirection="row" height={1}>
       {row.length === 0 ? <Text> </Text> : row.map((part, x) => (isPress(part)
-        ? <Box key={pressKey(part.press)} {...(part.isGrounded === true ? { backgroundColor: 'userMessageBackground' as const } : {})}><Button key={pressKey(part.press)} plain label={part.spans.map((span) => span.text).join('').trim()} {...(hasKeys && part.hotkey !== undefined ? { hotkey: part.hotkey } : {})} onPress={(e) => pressRun(st, $, part.press, e).catch((error: unknown) => {
-          fault(st, $, 'error', 'press-failed', 'pressRun', error, `the press did not go through (${part.press.does})`);
-          return 'id' in part.press ? say($, part.press.id, `That did not work: ${message(error)}`) : undefined;
-        })}>{spans(part.spans)}</Button></Box>
+        ? <Box key={pressKey(part.press)} {...(part.isGrounded === true ? { backgroundColor: 'userMessageBackground' as const } : {})}><Button key={pressKey(part.press)} plain label={part.spans.map((span) => span.text).join('').trim()} {...(hasKeys && part.hotkey !== undefined ? { hotkey: part.hotkey } : {})} onPress={() => (part.unseen === undefined ? pressDo(st, $, part.press) : listScroll(st, $, part.unseen))}>{spans(part.spans)}</Button></Box>
         : <Box key={`t${x}`}>{spans([part])}</Box>))}
     </Box>
   )) as RenderElement[];
@@ -355,7 +438,7 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
 export const register: Register = (on, options) => {
-  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
+  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: new Map(), isListed: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
     try {
@@ -461,34 +544,52 @@ export const register: Register = (on, options) => {
   });
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e);
+    // The last drawing's keys answer until this one is ready: a letter pressed while the list is being read is not lost.
+    const pass = () => { st.keys = new Map(); return next(e); };
+    if (e.props.hasSurvey) return pass();
     st.bandRows = e.props.maxRows;
+    const drawn = (rows: readonly Row[]) => {
+      st.keys = new Map(e.props.isCollapsed ? [] : rows.flatMap((row) => row.filter(isPress)).flatMap((part) => (part.hotkey === undefined ? [] : [[part.hotkey, part.press]])));
+      return rowsDrawn(st, $, ui, rows, true);
+    };
     const entries = await read($, ENTRIES), shown = (await read($, SHOWN)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
     const ui = $.ui.resolve(e), { Box } = ui, columns = e.props.bodyColumns, entry = shown[0];
     if (entry === undefined) {
       const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [{ one, text: line.text }]; }).flatMap(({ one, text }, at) => quietRows(one, text, columns, at === 0));
-      return quiet.length === 0 ? next(e) : <Box flexDirection="column">{rowsDrawn(st, $, ui, quiet.slice(0, Math.max(1, e.props.maxRows)), true)}</Box>;
+      return quiet.length === 0 ? pass() : <Box flexDirection="column">{drawn(quiet.slice(0, Math.max(1, e.props.maxRows)))}</Box>;
     }
     const said = (await read($, SAID))[entry.id], turned = await read($, TURNED);
     const notice = noticeOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: shown.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(turned?.id === entry.id && turned.side !== 'wording' ? { turned: turned.side } : {}) });
-    return <Box flexDirection="column">{rowsDrawn(st, $, ui, notice, true)}</Box>;
+    return <Box flexDirection="column">{drawn(notice)}</Box>;
   }).catch(($, e, next) => {
+    st.keys = new Map();
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing above the prompt failed');
     return next(e);
   });
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e), { Box } = ui;
-    const parts = listParts({ entries: await read($, ENTRIES), open: await read($, OPEN), checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now: await $.clock.now(), pathOf: pathOf(st), unread: await read($, UNREAD) });
+    const listed = listParts({ entries: await read($, ENTRIES), open: await read($, OPEN), checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now: await $.clock.now(), pathOf: pathOf(st), unread: await read($, UNREAD), isFocused: e.props.isFocused, hasNotice: (await read($, SHOWN)).length > 0 });
+    const parts = seenParts(listed, st.seen, e.props.scroll, e.props.bodyColumns);
     return (
       <Box flexDirection="column">
-        {parts.map((part, i) => <Box key={`p${i}`}>{rowsDrawn(st, $, ui, [part.row], true)}</Box>)}
+        {parts.map((part, i) => <Box key={`p${i}`}>{rowsDrawn(st, $, ui, [part.row], e.props.isFocused)}</Box>)}
       </Box>
     );
   }).catch(($, e, next) => {
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing the list failed');
     return next(e);
   });
+
+  // `ctrl+x` and a button's letter presses it from the prompt, whatever is typed there, and from any plugin's row above it.
+  // A pane with the keys presses its own buttons by their letters.
+  on('ui.key', { plugin: '*', key: [...new Set(Object.values(KEYS))].map((letter) => `ctrl+x ${letter}`) }, ($, e, next) => {
+    const press = letterPress(e.key.slice(-1), e.component, st.keys, st.isListed);
+    if (press === undefined) return next(e);
+    // Not awaited: a key waits 50 ms for its hook, a press may write a file.
+    void pressDo(st, $, press);
+    return {};
+  }).catch((_$, e, next) => next(e));
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== FLAG_TOOL && e.props.tool !== IMPROVE_TOOL) return next(e);
@@ -508,6 +609,8 @@ export const register: Register = (on, options) => {
   });
 
   on('session.end', async ($, e, next) => {
+    // A handover still queued ends with the chat: its entry must not stay closed.
+    for (const entry of st.handing) await handBack(st, $, entry, 'the chat ended before it took the prompt');
     plog(st, $, 'info', 'ended', 'the session ended', 'session.end', { reason: e.reason });
     const late = await endFlush(st.logWork.then(() => (st.log === undefined ? undefined : flushQueue($, st.log.queue))), (ms, signal) => $.clock.sleep(ms, { signal }));
     if (late !== undefined) $.ui.log(`${NAME}: ${late}`, { to: 'debug' });

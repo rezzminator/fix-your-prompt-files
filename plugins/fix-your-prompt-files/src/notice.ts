@@ -36,6 +36,13 @@ export type NoticeInput = {
 /** What the parts need, wherever they are drawn. */
 type Drawing = Pick<NoticeInput, 'entry' | 'checks' | 'pathOf' | 'columns'> & { waiting?: number };
 
+/** The letter of each button. `ctrl+x` and the letter presses it from the prompt, so each is one Claude Code leaves unbound after `ctrl+x` (a, b, d, x and y are taken). */
+export const KEYS = { ignored: 'f', followed: 'n', wording: 'f', undo: 'u', list: 'l', leave: 'q' } as const;
+
+/** What `ctrl+x` and a letter presses: a button of the notice or the quiet lines, else the list once it was open. A pane presses its own letters. */
+export const letterPress = (letter: string, component: string, drawn: ReadonlyMap<string, Press>, isListed: boolean): Press | undefined =>
+  component === 'Pane' ? undefined : drawn.get(letter) ?? (letter === KEYS.list && isListed ? { does: 'list' } : undefined);
+
 /** How much is drawn: everything, or less where the room is short. */
 type Cut = { isAiry: boolean; isWhy: boolean; orderRows: number; isChange: boolean; isTight?: boolean; isSmall?: boolean };
 const WHOLE: Cut = { isAiry: true, isWhy: true, orderRows: Infinity, isChange: true };
@@ -115,20 +122,26 @@ export function sideRows(input: Drawing, name: 'followed' | 'ignored', cut: { or
   return [...head, ...indented([...order, ...why], columns)];
 }
 
-/** The button that settles one side and the change it writes; without the change's words it only turns to them. */
-function fixRows(input: Drawing, name: PromptSideName, hotkey: string, isChange: boolean): Row[] {
-  const { entry, columns } = input, side = entry.sides[name]!, check = input.checks[checkKey(entry.id, name)], room = roomOf(columns), file = fileNames(entry, input.pathOf)[name]!;
-  if (!isChange) return packed([button('See the fix…', { does: 'turn', id: entry.id, side: name }, hotkey, room), { text: cutStart(file, Math.max(8, room - 20)), isDim: true }], room);
-  const isReady = check?.isReady === true && side.path !== undefined;
-  const words = isReady ? `fix ${file}` : 'copy the new words', label = name === 'wording' ? `${words[0]!.toUpperCase()}${words.slice(1)}` : `${name === 'ignored' ? 'Yes' : 'No'}, ${words}`;
-  const press: Press = isReady ? { does: 'write', id: entry.id, side: name, drawn: { path: side.path!, old: side.change.old, new: side.change.new } } : { does: 'copy', id: entry.id, side: name };
-  // Better words have no label column to stand under.
-  const width = name === 'wording' ? room : textRoom(columns);
-  const change = [...changeRows(side.change, width), ...(check?.isReady === false ? dimRows(`cannot write it: ${check.why}`, width) : [])];
-  return [[button(label, press, hotkey, room)], ...(name === 'wording' ? change : indented(change, columns))];
+/** The label of a button that settles one side: written here, or by Claude where the file cannot be. */
+export function fixLabel(entry: PromptEntry, name: PromptSideName, isHanded: boolean, pathOf: PathOf): string {
+  const words = isHanded ? 'have Claude fix it' : `fix ${fileNames(entry, pathOf)[name]!}`;
+  return name === 'wording' ? `${words[0]!.toUpperCase()}${words.slice(1)}` : `${name === 'ignored' ? 'Yes' : 'No'}, ${words}`;
 }
 
-const stateLine = (entry: PromptEntry): string => (entry.state === 'gone' ? 'gone from the files' : entry.moved === true ? 'changed since its fix' : 'fixed');
+/** The button that settles one side, written here or handed to Claude, and its change; without the change's words it only turns to them. */
+function fixRows(input: Drawing, name: PromptSideName, isChange: boolean): Row[] {
+  const { entry, columns } = input, side = entry.sides[name]!, check = input.checks[checkKey(entry.id, name)], room = roomOf(columns), file = fileNames(entry, input.pathOf)[name]!, hotkey = KEYS[name];
+  if (!isChange) return packed([button('See the fix…', { does: 'turn', id: entry.id, side: name }, hotkey, room), { text: cutStart(file, Math.max(8, room - 20)), isDim: true }], room);
+  // A side not looked at yet keeps its write button: the press looks for itself.
+  const isHanded = side.path === undefined || check?.isReady === false, label = fixLabel(entry, name, isHanded, input.pathOf);
+  const press: Press = { does: isHanded ? 'hand' : 'write', id: entry.id, side: name, drawn: { path: side.path ?? '', old: side.change.old, new: side.change.new } };
+  // Better words have no label column to stand under.
+  const width = name === 'wording' ? room : textRoom(columns);
+  const change = [...changeRows(side.change, width), ...(check?.isReady === false ? dimRows(`cannot be written here: ${check.why}`, width) : [])];
+  return [[{ ...button(label, press, hotkey, room), below: change.length }], ...(name === 'wording' ? change : indented(change, columns))];
+}
+
+const stateLine = (entry: PromptEntry): string => (entry.state === 'gone' ? 'gone from the files' : entry.state === 'handed' ? 'handed to Claude' : entry.moved === true ? 'changed since its fix' : 'fixed');
 
 /** The title and, dim after it, who had to choose and how many wait. */
 function titleRows(input: Drawing, isOneRow: boolean): Row[] {
@@ -145,7 +158,7 @@ function titleRows(input: Drawing, isOneRow: boolean): Row[] {
 function conflictRows(input: Drawing, cut: Cut): Row[] {
   const { entry, columns } = input, air: Row[] = cut.isAiry ? [[]] : [], isOpen = entry.state === 'open';
   const fixes: Row[] = isOpen
-    ? (cut.isTight === true ? [] : [...air, [{ text: 'Was that right?', isBold: true }], ...fixRows(input, 'ignored', 'a', cut.isChange), ...fixRows(input, 'followed', 'b', cut.isChange)])
+    ? (cut.isTight === true ? [] : [...air, [{ text: 'Was that right?', isBold: true }], ...fixRows(input, 'ignored', cut.isChange), ...fixRows(input, 'followed', cut.isChange)])
     : !cut.isChange ? [] : (['ignored', 'followed'] as const).flatMap((name): Row[] => (entry.sides[name] === undefined ? [] : [...air, [{ text: cutStart(fileOf(input, name), roomOf(columns)), isDim: true }], ...indented(changeRows(entry.sides[name]!.change, textRoom(columns)), columns)]));
   return [...titleRows(input, cut.isTight === true), ...air, ...sideRows(input, 'followed', cut), ...air, ...sideRows(input, 'ignored', cut), ...fixes];
 }
@@ -157,7 +170,7 @@ function wordingRows(input: Drawing): Row[] {
   return [
     [title, { text: `  ${cutStart(file, left)}`, isBold: true }],
     ...wrap(oneLine(side.order), room).map((text): Row => [{ text }]),
-    ...(entry.state === 'open' ? fixRows(input, 'wording', 'a', true) : [...dimRows(stateLine(entry), room), ...changeRows(side.change, textRoom(columns))]),
+    ...(entry.state === 'open' ? fixRows(input, 'wording', true) : [...dimRows(stateLine(entry), room), ...changeRows(side.change, textRoom(columns))]),
   ];
 }
 
@@ -184,8 +197,9 @@ function fixedRows(input: Drawing, cut: { isTold: boolean; most: number }): Row[
 export function entryRows(input: Drawing): Row[] {
   const { entry, columns } = input, room = roomOf(columns);
   if (entry.state === 'fixed' && entry.written !== undefined) {
-    const moved: Row[] = entry.moved === true ? dimRows('changed since its fix', room) : [[button('undo this change', undoPress(entry), 'u', room)]];
-    return barred([...fixedRows(input, { isTold: false, most: Infinity }), ...moved], entry.moved === true ? 'inactive' : 'success');
+    const fixed = fixedRows(input, { isTold: false, most: Infinity });
+    const moved: Row[] = entry.moved === true ? dimRows('changed since its fix', room) : [[{ ...button('undo this change', undoPress(entry), KEYS.undo, room), above: fixed.length }]];
+    return barred([...fixed, ...moved], entry.moved === true ? 'inactive' : 'success');
   }
   if (entry.sides.wording !== undefined) return barred(wordingRows(input), entry.state === 'open' ? 'suggestion' : 'inactive');
   return barred(conflictRows(input, WHOLE), entry.state === 'open' ? 'warning' : 'inactive');
@@ -196,7 +210,7 @@ const listLabel = (open: number): string => (open > 1 ? `all ${open} open` : 'th
 /** The footer's buttons, then how to press them where the last row has room to say it. */
 function footerRows(parts: readonly PressPart[], width: number): Row[] {
   const rows = packed(parts, width), last = rows.at(-1)!;
-  const hint = ['click, or ctrl+x tab and the letter', 'click'].find((text) => rowWidth(last) + 3 + widthOf(text) <= width);
+  const hint = ['click, or ctrl+x and the letter', 'click'].find((text) => rowWidth(last) + 3 + widthOf(text) <= width);
   return hint === undefined ? rows : [...rows.slice(0, -1), [...last, { text: `   ${hint}`, isDim: true }]];
 }
 
@@ -207,12 +221,12 @@ export function noticeOf(input: NoticeInput): Row[] {
   const budget = input.rows - said.length;
   if (isWritten(input.entry)) return fixedNotice(input, said, budget);
   if (input.turned !== undefined) return turnedNotice(input, input.turned, said, budget);
-  const { entry } = input, dismiss = (): PressPart => button('dismiss', { does: 'dismiss', id: entry.id }, 'x', room);
+  const { entry } = input, dismiss = (): PressPart => button('dismiss', { does: 'dismiss', id: entry.id }, KEYS.leave, room);
   let rows: Row[] = [];
   for (const cut of CUTS) {
-    const see = cut.isTight === true && entry.state === 'open' ? [button('See the fix…', { does: 'turn', id: entry.id, side: 'ignored' }, 'a', room)] : [];
+    const see = cut.isTight === true && entry.state === 'open' ? [button('See the fix…', { does: 'turn', id: entry.id, side: 'ignored' }, KEYS.ignored, room)] : [];
     // In the shortest rooms the list opens on this entry, which shows all that was cut.
-    const list = button(cut.isSmall === true ? 'list' : listLabel(input.open), cut.isTight === true ? { does: 'open', id: entry.id } : { does: 'list' }, 'l', room);
+    const list = button(cut.isSmall === true ? 'list' : listLabel(input.open), cut.isTight === true ? { does: 'open', id: entry.id } : { does: 'list' }, KEYS.list, room);
     rows = [...conflictRows(input, cut), ...said, ...(cut.isAiry ? [[] as Row] : []), ...footerRows([dismiss(), ...see, list], room)];
     if (rows.length <= input.rows) break;
   }
@@ -222,9 +236,9 @@ export function noticeOf(input: NoticeInput): Row[] {
 function fixedNotice(input: NoticeInput, said: readonly Row[], budget: number): Row[] {
   const { entry } = input, room = roomOf(input.columns);
   const footer = footerRows([
-    button(input.waiting > 1 ? 'next conflict' : 'done', { does: 'dismiss', id: entry.id }, 'x', room),
-    button('undo', undoPress(entry), 'u', room),
-    button(listLabel(input.open), { does: 'list' }, 'l', room),
+    button(input.waiting > 1 ? 'next conflict' : 'done', { does: 'dismiss', id: entry.id }, KEYS.leave, room),
+    button('undo', undoPress(entry), KEYS.undo, room),
+    button(listLabel(input.open), { does: 'list' }, KEYS.list, room),
   ], room);
   const fits = (rows: readonly Row[]) => rows.length + footer.length <= budget;
   let body = fixedRows(input, { isTold: true, most: Infinity });
@@ -234,21 +248,21 @@ function fixedNotice(input: NoticeInput, said: readonly Row[], budget: number): 
   return barred([...body, ...said, ...footer], 'success');
 }
 
-/** The notice turned to one side's change: the whole of it, and the button that writes it. */
+/** The notice turned to one side's change: the whole of it, and the button that writes it or hands it to Claude. */
 function turnedNotice(input: NoticeInput, name: 'followed' | 'ignored', said: readonly Row[], budget: number): Row[] {
   const { entry, columns } = input, room = roomOf(columns), other = name === 'followed' ? 'ignored' : 'followed';
-  const [first, ...change] = fixRows(input, name, 'a', true), act = first![0] as PressPart, names = fileNames(entry, input.pathOf);
+  const [first, ...change] = fixRows(input, name, true), act = first![0] as PressPart, names = fileNames(entry, input.pathOf);
   const label = act.spans[0]!.text.trim();
   const footerAs = (lead: PressPart, isShort: boolean): Row[] => packed([
     lead,
-    button(isShort ? 'other file' : `or fix ${names[other] ?? 'the other file'}`, { does: 'turn', id: entry.id, side: other }, 'b', room),
-    button('back', { does: 'back', id: entry.id }, 'x', room),
+    button(isShort ? 'other file' : `or fix ${names[other] ?? 'the other file'}`, { does: 'turn', id: entry.id, side: other }, KEYS[other], room),
+    button('back', { does: 'back', id: entry.id }, KEYS.leave, room),
   ], room);
   const footerFor = (lead: PressPart): Row[] => {
     const full = footerAs(lead, false);
     return full.length === 1 ? full : footerAs(lead, true);
   };
-  const footer = footerFor(isPress(act) && act.press.does === 'write' ? button(label, act.press, 'a', room) : act);
+  const footer = footerFor(button(label, act.press, KEYS[name], room));
   const head: Row = [{ ...LABELS[name], text: LABELS[name].text.padEnd(LABEL) }, { text: cutStart(fileOf(input, name), room - LABEL), isBold: true }];
   const whole = [head, ...change];
   // Written only under the whole change: one that does not fit here is left to the list, which scrolls.
@@ -257,6 +271,6 @@ function turnedNotice(input: NoticeInput, name: 'followed' | 'ignored', said: re
     const title = wrapped.length <= spare ? wrapped : spare > 0 ? titleRows(input, true) : [];
     return barred([...title, ...whole, ...said, ...footer], 'warning');
   }
-  const list = footerFor(button('the list', { does: 'open', id: entry.id }, 'l', room));
+  const list = footerFor(button('the list', { does: 'open', id: entry.id }, KEYS.list, room));
   return barred([...whole.slice(0, Math.max(1, budget - list.length - 1)), [{ text: cutWords('… longer than this window: open the list', room), isDim: true }], ...said, ...list], 'warning');
 }

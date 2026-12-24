@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { PromptCheck, PromptEntry } from '../plugins/fix-your-prompt-files/contract';
-import { cardRows, listParts, quietRows, quietText } from '../plugins/fix-your-prompt-files/src/list';
+import { cardRows, listParts, quietRows, quietText, seenParts } from '../plugins/fix-your-prompt-files/src/list';
 import { changeParts, changeRows } from '../plugins/fix-your-prompt-files/src/marked';
 import { isPress, rowWidth, type Row } from '../plugins/fix-your-prompt-files/src/node';
-import { fileNames, noticeOf, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
+import { fileNames, letterPress, noticeOf, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
 import { cutEnd, cutRows, cutStart, cutWords, widthOf, wrap } from '../plugins/fix-your-prompt-files/src/text';
 
 const ORDER = 'Every report is a Markdown file in `docs/reports/`; no report is written in another format.';
@@ -88,13 +88,13 @@ describe('the notice', () => {
       '▎            format.',
       '▎',
       '▎ Was that right?',
-      '▎ a:  Yes, fix CLAUDE.md',
+      '▎ f:  Yes, fix CLAUDE.md',
       '▎            no report is written in another format, except where a command names its own file.',
-      '▎ b:  No, fix size-report.md',
+      '▎ n:  No, fix size-report.md',
       '▎            Write the list to `report.txt` at the repository root, as plain text, never Markdown a',
       '▎            new Markdown file in `docs/reports/`.',
       '▎',
-      '▎ x:  dismiss   l:  all 3 open    click, or ctrl+x tab and the letter',
+      '▎ q:  dismiss   l:  all 3 open    click, or ctrl+x and the letter',
     ]);
   });
   it('takes its colours from the theme alone, the bar saying the state', () => {
@@ -102,6 +102,10 @@ describe('the notice', () => {
       expect(new Set(rows.map((row) => (row[0] as { color: string }).color))).toEqual(new Set([tone]));
       expect(spans(rows).filter((span) => span.color !== undefined && !['warning', 'success', 'error'].includes(span.color))).toEqual([]);
     }
+  });
+  it('draws a handed entry of the list in the suggestion colour', () => {
+    const rows = listParts({ entries: [entry({ state: 'handed' })], open: null, checks, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
+    expect(rows.flatMap((row) => spans([row])).filter((span) => span.text === '▎ ').map((span) => span.color)).toEqual(['suggestion']);
   });
   it.each([
     ['the sub-agent', { entry: entry({ agent: 'Explore' }), waiting: 2 }, '▎ Two prompts disagree  The Explore agent had to pick one. · 1 of 2'],
@@ -136,25 +140,37 @@ describe('the notice', () => {
     [6, []],
   ])('at %i rows it still has %j', (rows, kept) => {
     const drawn = draw(150, rows), text = lines(drawn).join('\n');
-    expect(['blank', 'why', 'order', 'change'].filter((part) => ({ blank: lines(drawn).includes('▎'), why: text.includes('because:'), order: text.includes('Markdown file in `docs/reports/`; no report is written in another\n'), change: presses(drawn).includes('a:write/ignored') })[part])).toEqual(kept);
+    expect(['blank', 'why', 'order', 'change'].filter((part) => ({ blank: lines(drawn).includes('▎'), why: text.includes('because:'), order: text.includes('Markdown file in `docs/reports/`; no report is written in another\n'), change: presses(drawn).includes('f:write/ignored') })[part])).toEqual(kept);
   });
   it.each<[string, Row[], string[]]>([
-    ['room for all', draw(150, 30), ['a:write/ignored', 'b:write/followed', 'x:dismiss', 'l:list']],
-    ['no room for the changes', draw(150, 9), ['a:turn/ignored', 'b:turn/followed', 'x:dismiss', 'l:list']],
-    ['the shortest', draw(150, 6), ['x:dismiss', 'a:turn/ignored', 'l:open']],
-    ['turned to one side', draw(75, 7, { turned: 'ignored' }), ['a:write/ignored', 'b:turn/followed', 'x:back']],
-    ['turned, longer than the room', draw(75, 7, { turned: 'ignored', entry: long() }), ['l:open', 'b:turn/followed', 'x:back']],
-    ['fixed', draw(105, 15, { entry: written() }), ['x:dismiss', 'u:undo', 'l:list']],
-    ['moved since its fix', draw(105, 40, { entry: { ...written(), moved: true } }), ['x:dismiss', 'l:list']],
+    ['room for all', draw(150, 30), ['f:write/ignored', 'n:write/followed', 'q:dismiss', 'l:list']],
+    ['no room for the changes', draw(150, 9), ['f:turn/ignored', 'n:turn/followed', 'q:dismiss', 'l:list']],
+    ['the shortest', draw(150, 6), ['q:dismiss', 'f:turn/ignored', 'l:open']],
+    ['turned to one side', draw(75, 7, { turned: 'ignored' }), ['f:write/ignored', 'n:turn/followed', 'q:back']],
+    ['turned to the other side', draw(75, 7, { turned: 'followed' }), ['n:write/followed', 'f:turn/ignored', 'q:back']],
+    ['turned, longer than the room', draw(75, 7, { turned: 'ignored', entry: long() }), ['l:open', 'n:turn/followed', 'q:back']],
+    ['fixed', draw(105, 15, { entry: written() }), ['q:dismiss', 'u:undo', 'l:list']],
+    ['moved since its fix', draw(105, 40, { entry: { ...written(), moved: true } }), ['q:dismiss', 'l:list']],
   ])('%s', (_name, rows, expected) => { expect(presses(rows)).toEqual(expected); });
   it('says See the fix where the change is not drawn', () => {
-    expect(lines(draw(150, 9))).toEqual(expect.arrayContaining(['▎ a:  See the fix…   CLAUDE.md', '▎ b:  See the fix…   size-report.md']));
+    expect(lines(draw(150, 9))).toEqual(expect.arrayContaining(['▎ f:  See the fix…   CLAUDE.md', '▎ n:  See the fix…   size-report.md']));
   });
-  it('says why it cannot be written, and offers the words', () => {
-    const rows = draw(150, 30, { checks: { ...checks, 'e1/ignored': { isReady: false, why: 'no file found for “x”' } } });
-    expect(presses(rows)).toContain('a:copy/ignored');
-    expect(lines(rows)).toEqual(expect.arrayContaining(['▎ a:  Yes, copy the new words', '▎            cannot write it: no file found for “x”']));
+  const refused: PromptCheck = { isReady: false, why: 'no file found for “x”' };
+  it.each<[string, Row[], string, string]>([
+    ['the ignored side', draw(150, 30, { checks: { ...checks, 'e1/ignored': refused } }), 'f:hand/ignored', '▎ f:  Yes, have Claude fix it'],
+    ['the followed side', draw(150, 30, { checks: { ...checks, 'e1/followed': refused } }), 'n:hand/followed', '▎ n:  No, have Claude fix it'],
+    ['the turned side', draw(75, 9, { turned: 'ignored', checks: { ...checks, 'e1/ignored': refused } }), 'f:hand/ignored', '▎ f:  Yes, have Claude fix it   n:  or fix size-report.md   q:  back'],
+  ])('says why it cannot be written, and gives it to Claude: %s', (_name, rows, press, label) => {
+    expect(presses(rows)).toContain(press);
+    expect(lines(rows)).toContain(label);
+    expect(spoken(rows)).toContain('cannot be written here: no file found for “x”');
   });
+  it('hands a side with no file to Claude before it is looked at', () => {
+    const one = entry();
+    delete one.sides.ignored!.path;
+    expect(presses(draw(150, 30, { entry: one, checks: {} }))).toEqual(['f:hand/ignored', 'n:write/followed', 'q:dismiss', 'l:list']);
+  });
+  it('keeps the write button on a side not looked at yet', () => { expect(presses(draw(150, 30, { checks: {} }))).toEqual(['f:write/ignored', 'n:write/followed', 'q:dismiss', 'l:list']); });
   it.each([['the notice', {}], ['the turned notice', { turned: 'ignored' as const }], ['the fixed notice', { entry: written() }]])('a refused press is read whole on %s', (_name, over) => {
     const said = 'Not written: the file changed just now. Press again.';
     for (const [columns, rows] of [[75, 7], [50, 12]] as const) {
@@ -169,15 +185,15 @@ describe('the notice', () => {
       '▎ no report is written in another format, except where a command names its own file.',
       '▎ Claude knows it now, and new chats load it.',
       '▎',
-      '▎ x:  done   u:  undo   l:  all 2 open    click, or ctrl+x tab and the letter',
+      '▎ q:  done   u:  undo   l:  all 2 open    click, or ctrl+x and the letter',
     ]);
-    expect(lines(draw(150, 30, { entry: written(), waiting: 2 })).at(-1)).toContain('x:  next conflict ');
+    expect(lines(draw(150, 30, { entry: written(), waiting: 2 })).at(-1)).toContain('q:  next conflict ');
   });
   it('keeps the plugin-copy warning and undo where the change is cut', () => {
     const rows = draw(50, 6, { entry: written('/h/.claude/plugins/cache/x/y.md', ORDER.repeat(6)) });
     expect(spoken(rows)).toContain('A plugin’s installed copy: its next update writes over this.');
     expect(spoken(rows)).toContain('… more in the list');
-    expect(presses(rows)).toEqual(['x:dismiss', 'u:undo', 'l:list']);
+    expect(presses(rows)).toEqual(['q:dismiss', 'u:undo', 'l:list']);
   });
 });
 
@@ -197,10 +213,10 @@ it.each<[string, string, string, Record<string, string>]>([
 describe('the other places', () => {
   const wording = (): PromptEntry => entry({ kind: 'wording', sides: { wording: { source: 'gitter.md', path: '/w/gitter.md', order: 'before any commit on develop the brief states the branch and why', isQuoted: true, isOldFound: true, change: { old: 'the brief', new: 'the whole brief' } } } });
   it.each([
-    ['met again', quietRows(entry(), quietText(entry(), false, pathOf), 150, true), ['▎ Prompts disagree again  size-report.md won over CLAUDE.md  x:  clear']],
+    ['met again', quietRows(entry(), quietText(entry(), false, pathOf), 150, true), ['▎ Prompts disagree again  size-report.md won over CLAUDE.md  q:  clear']],
     ['the other way', quietRows(entry(), quietText(entry(), true, pathOf), 150, false), ['▎ Prompts disagree again  the other way: size-report.md won over CLAUDE.md   clear']],
-    ['better words', quietRows(wording(), quietText(wording(), false, pathOf), 70, true), ['▎ Better words  gitter.md · before any commit on develop…  x:  clear']],
-    ['in a narrow window', quietRows(entry(), quietText(entry(), false, pathOf), 45, true), ['▎ Prompts disagree again', '▎ size-report.md won over', '▎ CLAUDE.md  x:  clear']],
+    ['better words', quietRows(wording(), quietText(wording(), false, pathOf), 70, true), ['▎ Better words  gitter.md · before any commit on develop…  q:  clear']],
+    ['in a narrow window', quietRows(entry(), quietText(entry(), false, pathOf), 45, true), ['▎ Prompts disagree again', '▎ size-report.md won over', '▎ CLAUDE.md  q:  clear']],
   ])('the quiet line: %s', (_name, rows, expected) => { expect(lines(rows)).toEqual(expected); });
   it('the card draws the same bar and labels', () => {
     expect(lines(cardRows(entry(), 70, pathOf))).toEqual([
@@ -215,16 +231,89 @@ describe('the other places', () => {
   });
   it('a closed entry names its skill and the agent that met it', () => {
     const one = written('/w/s/tidy/SKILL.md');
-    const rows = listParts({ entries: [{ ...one, agent: 'Explore' }], open: 'e1', checks, said: {}, columns: 120, now: 0, pathOf, unread: 0 }).map((part) => part.row);
-    expect(lines(rows)[2]).toContain('· fixed in tidy/SKILL.md:3');
+    const rows = listParts({ entries: [{ ...one, agent: 'Explore' }], open: 'e1', checks, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
+    expect(lines(rows)[3]).toContain('· fixed in tidy/SKILL.md:3');
     expect(lines(rows)).toContain('▎ met by the Explore agent');
   });
-  it('an opened entry of the list is the notice without its footer', () => {
-    const rows = listParts({ entries: [entry()], open: 'e1', checks, said: {}, columns: 120, now: 0, pathOf, unread: 0 }).map((part) => part.row);
-    expect(lines(rows).slice(3, -1)).toEqual(lines(draw(120, 40)).slice(0, -2));
-    const opened = listParts({ entries: [wording()], open: 'e1', checks: { 'e1/wording': { isReady: true, line: 2, real: 'z' } }, said: {}, columns: 120, now: 0, pathOf, unread: 0 }).map((part) => part.row);
-    expect(lines(opened).slice(3, -1)).toEqual(['▎ Better words  gitter.md:2', '▎ before any commit on develop the brief states the branch and why', '▎ a:  Fix gitter.md', '▎ the whole brief']);
+  it.each([
+    ['with the keys', true, true, 'tab and enter open an entry, its letters press, esc closes'],
+    ['under a notice', false, true, 'click an entry, or ctrl+x l with an empty prompt, then tab and enter'],
+    ['alone', false, false, 'click an entry, or ctrl+x tab, then tab and enter'],
+    ['with an entry open and no notice', false, false, 'click, or ctrl+x tab, then the letter', 'e1'],
+    ['with an entry open', false, true, 'click, or ctrl+x l with an empty prompt, then the letter', 'e1'],
+  ])('the list says how it is pressed: %s', (_name, isFocused, hasNotice, hint, open = undefined) => {
+    const rows = listParts({ entries: [entry({ state: 'handed' })], open: open ?? null, checks, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused, hasNotice }).map((part) => part.row);
+    expect(lines(rows)[1]).toBe(hint);
+    expect(lines(rows)[3]).toContain('size-report.md × CLAUDE.md · handed to Claude');
   });
+  it('offers Claude for a wording the plugin cannot write', () => {
+    const rows = listParts({ entries: [wording()], open: 'e1', checks: { 'e1/wording': { isReady: false, why: 'no file found for “x”' } }, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
+    expect(presses(rows)).toContain('f:hand/wording');
+    expect(lines(rows)).toContain('▎ f:  Have Claude fix it');
+  });
+  it('an opened entry of the list is the notice without its footer', () => {
+    const rows = listParts({ entries: [entry()], open: 'e1', checks, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
+    expect(lines(rows).slice(4, -1)).toEqual(lines(draw(120, 40)).slice(0, -2));
+    const opened = listParts({ entries: [wording()], open: 'e1', checks: { 'e1/wording': { isReady: true, line: 2, real: 'z' } }, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
+    expect(lines(opened).slice(4, -1)).toEqual(['▎ Better words  gitter.md:2', '▎ before any commit on develop the brief states the branch and why', '▎ f:  Fix gitter.md', '▎ the whole brief']);
+  });
+});
+
+describe('a list button that writes waits for its whole change to have been shown', () => {
+  const parts = listParts({ entries: [entry()], open: 'e1', checks, said: {}, columns: 98, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false });
+  const find = (list: typeof parts, does: string) => list.flatMap((part, y) => part.row.filter(isPress).filter((press) => press.press.does === does && 'side' in press.press && press.press.side === 'ignored').map((press) => ({ y, press })))[0]!;
+  const { y, press } = find(parts, 'write'), below = press.spans.length > 0 ? press.below! : 0;
+  const unseen = (seen: Map<string, Set<number>>, offset: number, bodyRows: number) => find(seenParts(parts, seen, { offset, bodyRows }, 98), 'write').press.unseen;
+  it('has a change under it', () => { expect(below).toBeGreaterThan(0); });
+  it.each([
+    ['all of it in the window', 0, parts.length, false],
+    ['the last row of the change at the foot', y, below + 1, false],
+    ['the last row one below the foot', y, below, true],
+    ['the button one above the head', y + 1, below + 1, true],
+  ])('%s', (_name, offset, bodyRows, isHeld) => { expect(unseen(new Map(), offset, bodyRows) !== undefined).toBe(isHeld); });
+  it('holds undo until the change above its button has been shown', () => {
+    const fixed = listParts({ entries: [written()], open: 'e1', checks, said: {}, columns: 98, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false });
+    const at = fixed.findIndex((part) => part.row.filter(isPress).some((each) => each.press.does === 'undo'));
+    const head = at - fixed[at]!.row.filter(isPress)[0]!.above!, seen = new Map<string, Set<number>>();
+    const undo = (offset: number, bodyRows: number) => seenParts(fixed, seen, { offset, bodyRows }, 98)[at]!.row.filter(isPress)[0]!.unseen;
+    expect(head).toBeLessThan(at);
+    expect(undo(at, 1)).toBe(head);
+    expect(undo(head, at - head)).toBeUndefined();
+  });
+  it.each([['followed', 'write', checks], ['ignored', 'hand', { 'e1/ignored': { isReady: false, why: 'no' } }]] as const)('holds the %s %s button too', (name, does, over) => {
+    const list = listParts({ entries: [entry()], open: 'e1', checks: { ...checks, ...over }, said: {}, columns: 98, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false });
+    const at = list.findIndex((part) => part.row.filter(isPress).some((each) => each.press.does === does && 'side' in each.press && each.press.side === name));
+    expect(seenParts(list, new Map(), { offset: at, bodyRows: 1 }, 98)[at]!.row.filter(isPress)[0]!.unseen).toBe(at + 1);
+  });
+  it('says why it waits where the row has room, and counts afresh at another width', () => {
+    const seen = new Map<string, Set<number>>(), row = (columns: number) => textOf(seenParts(parts, seen, { offset: y, bodyRows: 1 }, columns)[y]!.row);
+    expect(row(98)).toContain('  shows it all first');
+    expect(row(20)).not.toContain('shows it all first');
+    for (let at = y + 1; at <= y + below; at += 1) seenParts(parts, seen, { offset: at, bodyRows: 1 }, 98);
+    expect(find(seenParts(parts, seen, { offset: y, bodyRows: 1 }, 98), 'write').press.unseen).toBeUndefined();
+    expect(find(seenParts(parts, seen, { offset: y, bodyRows: 1 }, 99), 'write').press.unseen).toBe(y + 1);
+  });
+  it('counts what earlier windows showed, and names the first row not yet shown', () => {
+    const seen = new Map<string, Set<number>>();
+    expect(unseen(seen, y, 1)).toBe(y + 1);
+    for (let row = y + 1; row < y + below; row += 1) expect(unseen(seen, row, 1)).toBe(row + 1);
+    expect(unseen(seen, y + below, 1)).toBeUndefined();
+  });
+});
+
+it.each([
+  ['a drawn button', 'f', 'Prompt', false, { does: 'dismiss', id: 'e1' }],
+  ["a drawn button, from another plugin's row", 'f', 'AbovePrompt', false, { does: 'dismiss', id: 'e1' }],
+  ['nothing in a pane, which presses its own', 'f', 'Pane', true, undefined],
+  ['nothing for a letter not drawn', 'n', 'Prompt', true, undefined],
+  ['the list once it was open', 'l', 'Prompt', true, { does: 'list' }],
+  ['nothing for the list before', 'l', 'Prompt', false, undefined],
+])('ctrl+x and a letter presses %s', (_name, letter, component, isListed, press) => {
+  expect(letterPress(letter, component, new Map([['f', { does: 'dismiss', id: 'e1' }]]), isListed)).toEqual(press);
+});
+
+it('a drawn l button wins over opening the list', () => {
+  expect(letterPress('l', 'Prompt', new Map([['l', { does: 'open', id: 'e1' }]]), true)).toEqual({ does: 'open', id: 'e1' });
 });
 
 it.each([

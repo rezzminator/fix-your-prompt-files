@@ -1,4 +1,4 @@
-import type { PromptEntry } from '../contract';
+import type { PromptEntry, PromptSide, PromptSideName } from '../contract';
 import { SIDE_NAMES, type PromptFinding } from './entries';
 import { oneLine } from './text';
 
@@ -69,6 +69,20 @@ export const agentLine = (entry: PromptEntry): string => `The ${oneLine(entry.ag
 
 /** What the model is told when the person's press changed a prompt it has loaded. */
 export const changedLine = (path: string, before: string, after: string): string => `The user changed a prompt you have loaded, ${path}: “${before}” now reads “${after}”. Follow the file as it now reads.`;
+
+/** The prompt a press submits for a change the plugin cannot write itself: `why` it cannot, `label` the button pressed. */
+export function handText(entry: PromptEntry, name: PromptSideName, why: string, label: string): string {
+  const side = entry.sides[name]!, other = name === 'ignored' ? entry.sides.followed : entry.sides.ignored;
+  const called = (one: PromptSide) => (one.path === undefined || one.path === one.source ? one.source : `${one.source} (${one.path})`);
+  const finding = other === undefined
+    ? [`What its words cost: ${side.order}`]
+    : [`Its order: “${side.order}”`, `The order it disagrees with, from ${called(other)}: “${other.order}”`, `The finding: ${entry.agent === undefined ? 'Claude' : `the ${oneLine(entry.agent)} agent`} followed ${called(entry.sides.followed!)}${entry.why === '' ? '' : `, because: ${entry.why}`}`, `The user's decision: ${name === 'ignored' ? 'that was right' : 'the other order should have won'}, so this prompt changes.`];
+  return [
+    `The user pressed “${label}” in the fix-your-prompt-files plugin: a prompt needs new words, and the plugin cannot write them itself (${why}).`,
+    [`The prompt that was wrong: ${called(side)}`, ...finding, `Old words: “${side.change.old}”`, `New words: “${side.change.new}”`].join('\n'),
+    'Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project\'s own rules for prompt files. If no file holds them, change nothing and say so in one line.',
+  ].join('\n\n');
+}
 
 /** A call's input as a finding; the files are still to be looked up. Undefined for an input that misses a part. */
 export function findingOf(tool: string, input: unknown): PromptFinding | undefined {

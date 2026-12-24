@@ -137,10 +137,12 @@ type Plan = { real: string; text: string; version: number; next: string; at: num
 
 const differs = (drawn: Drawn | undefined, now: Drawn): boolean => drawn !== undefined && (drawn.path !== now.path || drawn.old !== now.old || drawn.new !== now.new);
 
+const sideDiffers = (drawn: Drawn | undefined, side: PromptSide): boolean => differs(drawn, { path: side.path ?? '', old: side.change.old, new: side.change.new });
+
 async function writePlan(files: Files, entry: PromptEntry, ask: PressAsk & { what: 'write' }): Promise<Plan | { why: string } | { said: string }> {
   const side = entry.sides[ask.side];
   if (entry.state !== 'open' || side === undefined) return { why: 'this entry is closed already' };
-  if (differs(ask.drawn, { path: side.path ?? '', old: side.change.old, new: side.change.new })) return { said: CHANGED };
+  if (sideDiffers(ask.drawn, side)) return { said: CHANGED };
   const check = await changeCheck(files, side, ask.shown);
   if (!check.isReady) return { why: check.why };
   const { real, text, version, place } = check;
@@ -163,6 +165,22 @@ async function undoPlan(files: Files, entry: PromptEntry, ask: PressAsk): Promis
   } catch (error) {
     return { why: isMissing(error) ? 'the file is gone' : `the file cannot be read (${message(error)})` };
   }
+}
+
+/** One press that hands a side's change to Claude: the entry closes, and `why` is what keeps the plugin from writing it. */
+export async function pressHand(files: Files, dir: string, ask: PressAsk & { what: 'write' }): Promise<{ entry?: PromptEntry; why: string } | { entry?: PromptEntry; said: string }> {
+  const { entry } = await entryRead(files, dir, ask.id), side = entry?.sides[ask.side];
+  if (entry?.state !== 'open' || side === undefined) return { said: 'Not handed over: this entry is closed already.', ...(entry === undefined ? {} : { entry }) };
+  if (entry.pending !== undefined) return { said: 'Not handed over: an earlier write to it is not settled yet; try again in a minute.', entry };
+  const check = await changeCheck(files, side, ask.shown);
+  if (check.isReady) return { said: 'Not handed over: the file can be written now. Press again to fix it.', entry };
+  let isTaken = false;
+  const stands = await entryChange(files, dir, ask.id, (disk) => {
+    const now = disk?.sides[ask.side];
+    isTaken = disk?.state === 'open' && disk.pending === undefined && now !== undefined && !sideDiffers(ask.drawn, now);
+    return isTaken ? { ...disk!, state: 'handed', isSeen: true, last: ask.now } : undefined;
+  });
+  return isTaken ? { entry: stands!, why: check.why } : { said: CHANGED, ...(stands === undefined ? {} : { entry: stands }) };
 }
 
 /** One press on a write or an undo button. */
@@ -197,7 +215,7 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
       const base = held !== undefined && isOf(disk, held.pending) ? held.entry : disk;
       const side = ask.what === 'write' ? base?.sides[ask.side] : undefined;
       isClaimed = base !== undefined && base.pending === undefined && base.state === (isWrite ? 'open' : 'fixed')
-        && (ask.what === 'write' ? side !== undefined && !differs(ask.drawn, { path: side.path ?? '', old: side.change.old, new: side.change.new }) : base.written?.when === plan.written.when);
+        && (ask.what === 'write' ? side !== undefined && !sideDiffers(ask.drawn, side) : base.written?.when === plan.written.when);
       return isClaimed ? { ...base!, pending } : undefined;
     });
     if (!isClaimed) return { said: CHANGED, ...(stands === undefined ? {} : { entry: stands }) };

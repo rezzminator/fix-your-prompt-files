@@ -7,16 +7,22 @@ import { widthOf } from './text';
 export type Press =
   | { does: 'write'; id: string; side: PromptSideName; drawn?: Drawn }
   | { does: 'turn'; id: string; side: PromptSideName }
-  | { does: 'copy'; id: string; side: PromptSideName }
+  | { does: 'hand'; id: string; side: PromptSideName; drawn?: Drawn }
   | { does: 'undo'; id: string; drawn?: Drawn }
   | { does: 'dismiss' | 'open' | 'fold' | 'hush' | 'back'; id: string }
   | { does: 'list' };
 
-/** What a press that changes a file had on screen: the file and the words. Nothing else may be written by it. */
+/** What a press had on screen: the file and the words. Nothing else may be written or handed over by it. */
 export type Drawn = { path: string; old: string; new: string };
 
 export type Span = { text: string; color?: string; isBold?: boolean; isDim?: boolean; isStruck?: boolean };
-export type PressPart = { spans: Span[]; press: Press; hotkey?: string; isGrounded?: boolean };
+export type PressPart = {
+  spans: Span[]; press: Press; hotkey?: string; isGrounded?: boolean;
+  /** The rows above and below the button that hold the change it writes or hands over: a scrolling list shows them all before it does. */
+  above?: number; below?: number;
+  /** The first of them not yet shown, as a row of the drawing: a press scrolls there and writes nothing. */
+  unseen?: number;
+};
 /** One row of a drawing: runs of text and buttons, left to right. */
 export type Row = readonly (Span | PressPart)[];
 

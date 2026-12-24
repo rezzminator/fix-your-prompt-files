@@ -31,10 +31,10 @@ function isSameSide(a: PromptSide | undefined, b: PromptSide | undefined, kind: 
   return kind === 'wording' && a.change.old !== '' && b.change.old !== '' ? isSameQuote(a.change.old, b.change.old) : isSameQuote(a.order, b.order);
 }
 
-/** The open entry a finding meets again, and whether the chat followed the other prompt this time. */
+/** The entry a finding meets again, open or handed to Claude and so not fixed yet, and whether the chat followed the other prompt this time. */
 export function entryMet(entries: readonly PromptEntry[], finding: PromptFinding): { entry: PromptEntry; isOther: boolean } | undefined {
   for (const entry of entries) {
-    if (entry.state !== 'open' || entry.kind !== finding.kind) continue;
+    if ((entry.state !== 'open' && entry.state !== 'handed') || entry.kind !== finding.kind) continue;
     const a = entry.sides, b = finding.sides;
     if (finding.kind === 'wording') { if (isSameSide(a.wording, b.wording, 'wording')) return { entry, isOther: false }; continue; }
     if (isSameSide(a.followed, b.followed, 'conflict') && isSameSide(a.ignored, b.ignored, 'conflict')) return { entry, isOther: false };
@@ -48,7 +48,7 @@ export const entryNew = (id: string, finding: PromptFinding, now: number): Promp
 /** The entry met again: this chat's words are the newest reading of the files, so they replace the old ones. */
 export function entryAgain(entry: PromptEntry, finding: PromptFinding, now: number): PromptEntry {
   const { agent: _, ...rest } = entry;
-  return { ...rest, ...finding, last: now, times: entry.times + 1 };
+  return { ...rest, ...finding, state: 'open', last: now, times: entry.times + 1 };
 }
 
 /** A file's text as last looked at: null when the file is gone, undefined when it could not be read. */
@@ -90,7 +90,7 @@ export function entryParse(text: string): PromptEntry | undefined {
   try { entry = JSON.parse(text) as PromptEntry; }
   catch { return undefined; }
   if (typeof entry !== 'object' || entry === null || entry.version !== 1 || !/^[\w-]{1,64}$/.test(entry.id)) return undefined;
-  if (typeof entry.sides !== 'object' || entry.sides === null || !['open', 'fixed', 'gone'].includes(entry.state)) return undefined;
+  if (typeof entry.sides !== 'object' || entry.sides === null || !['open', 'fixed', 'gone', 'handed'].includes(entry.state)) return undefined;
   const wanted: PromptSideName[] = entry.kind === 'conflict' ? ['followed', 'ignored'] : entry.kind === 'wording' ? ['wording'] : [];
   if (wanted.length === 0 || !wanted.every((name) => isSide(entry.sides[name]))) return undefined;
   if ((entry.written !== undefined && !isWritten(entry.written)) || (entry.pending !== undefined && !isPending(entry.pending))) return undefined;

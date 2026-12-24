@@ -1,8 +1,8 @@
 import type { PromptCheck, PromptEntry, PromptSideName } from '../contract';
 import { SIDE_NAMES } from './entries';
 import { changeRows } from './marked';
-import type { Row, Span } from './node';
-import { barred, button, entryRows, fileNames, NARROW, roomOf, shortPath, sideRows, sideTitle, type PathOf, type Tone } from './notice';
+import { isPress, rowWidth, type Row, type Span } from './node';
+import { barred, button, entryRows, fileNames, KEYS, NARROW, roomOf, shortPath, sideRows, sideTitle, type PathOf, type Tone } from './notice';
 import { ageText, cutRows, cutStart, cutWords, oneLine, widthOf, wrap } from './text';
 
 // The list in one line an entry: the band's quiet line, the pane's rows, an opened entry, the transcript's card, and the
@@ -13,15 +13,15 @@ const NAMES: Record<PromptSideName, string> = { followed: 'followed', ignored: '
 /** The entry's files, short: `speedup.md × life-cycle.md`. */
 export const entryFiles = (entry: PromptEntry, pathOf: PathOf): string => Object.values(fileNames(entry, pathOf)).join(' × ');
 
-export const stateText = (entry: PromptEntry): string => (entry.state === 'open' ? 'not fixed yet' : entry.state === 'gone' ? 'gone from the files' : entry.moved === true ? 'changed since its fix' : entry.written === undefined ? 'fixed' : `fixed in ${shortPath(entry.written.real)}:${entry.written.line}`);
+export const stateText = (entry: PromptEntry): string => (entry.state === 'open' ? 'not fixed yet' : entry.state === 'gone' ? 'gone from the files' : entry.state === 'handed' ? 'handed to Claude' : entry.moved === true ? 'changed since its fix' : entry.written === undefined ? 'fixed' : `fixed in ${shortPath(entry.written.real)}:${entry.written.line}`);
 
-const toneOf = (entry: PromptEntry): Tone => (entry.state === 'gone' || entry.moved === true ? 'inactive' : entry.state === 'fixed' ? 'success' : entry.kind === 'wording' ? 'suggestion' : 'warning');
+const toneOf = (entry: PromptEntry): Tone => (entry.state === 'gone' || entry.moved === true ? 'inactive' : entry.state === 'fixed' ? 'success' : entry.kind === 'wording' || entry.state === 'handed' ? 'suggestion' : 'warning');
 
 /** One quiet line above the prompt: a conflict met again, or better words for one prompt. A narrow window takes more. */
 export function quietRows(entry: PromptEntry, text: string, columns: number, hasKey: boolean): Row[] {
   const tone: Tone = entry.kind === 'wording' ? 'suggestion' : 'warning';
   const title: Span = { text: entry.kind === 'wording' ? 'Better words' : 'Prompts disagree again', color: tone, isBold: true };
-  const room = columns - 2, clear = button('clear', { does: 'hush', id: entry.id }, hasKey ? 'x' : undefined, room), taken = 2 + 7 + (hasKey ? 3 : 0);
+  const room = columns - 2, clear = button('clear', { does: 'hush', id: entry.id }, hasKey ? KEYS.leave : undefined, room), taken = 2 + 7 + (hasKey ? 3 : 0);
   const open = { does: 'open', id: entry.id } as const, left = room - widthOf(title.text) - 2 - taken;
   // A conflict's two files are never cut away: the line goes on to a second one.
   if (widthOf(text) <= left || (entry.kind === 'wording' && left >= 20)) return barred([[{ press: open, spans: [title, { text: `  ${cutWords(text, left)}` }] }, { text: '  ' }, clear]], tone);
@@ -36,9 +36,17 @@ export function quietText(entry: PromptEntry, isOther: boolean, pathOf: PathOf):
   return `${isOther ? 'the other way: ' : ''}${names.followed} won over ${names.ignored}`;
 }
 
-export type ListInput = { entries: readonly PromptEntry[]; open: string | null; checks: Record<string, PromptCheck>; said: Record<string, string>; columns: number; now: number; pathOf: PathOf; unread: number };
+export type ListInput = { entries: readonly PromptEntry[]; open: string | null; checks: Record<string, PromptCheck>; said: Record<string, string>; columns: number; now: number; pathOf: PathOf; unread: number; isFocused: boolean; hasNotice: boolean };
 /** A row of the pane; `id` on the one that names an entry. */
 export type ListPart = { row: Row; id?: string };
+
+/** How a button of the pane is pressed. Its letters are drawn, and answer, only while the pane has the keys: `ctrl+x tab` goes to a notice first. */
+function paneHint(input: ListInput): string {
+  if (input.isFocused) return 'tab and enter open an entry, its letters press, esc closes';
+  const keys = input.hasNotice ? `ctrl+x ${KEYS.list} with an empty prompt` : 'ctrl+x tab';
+  // Only an opened entry has buttons with letters.
+  return input.entries.some((entry) => entry.id === input.open) ? `click, or ${keys}, then the letter` : `click an entry, or ${keys}, then tab and enter`;
+}
 
 const EMPTY = 'No conflict and no bad wording met yet. Both show up here by themselves as Claude works.';
 
@@ -48,7 +56,7 @@ export function listParts(input: ListInput): ListPart[] {
   const { entries, columns, pathOf } = input, open = entries.filter((entry) => entry.state === 'open').length;
   const warning: ListPart[] = input.unread === 0 ? [] : wrap(unreadText(input.unread), columns).map((text) => ({ row: [{ text, isBold: true }] }));
   if (entries.length === 0) return warning.length > 0 ? warning : wrap(EMPTY, columns).map((text) => ({ row: [{ text, isDim: true }] }));
-  const parts: ListPart[] = [...warning, { row: [{ text: cutWords(`${open} open, ${entries.length - open} closed · every chat on this machine adds here`, columns), isDim: true }] }, { row: [] }];
+  const parts: ListPart[] = [...warning, { row: [{ text: cutWords(`${open} open, ${entries.length - open} closed · every chat on this machine adds here`, columns), isDim: true }] }, ...wrap(paneHint(input), columns).map((text): ListPart => ({ row: [{ text, isDim: true }] })), { row: [] }];
   for (const entry of entries) {
     const isOpen = entry.id === input.open, isClosed = entry.state !== 'open', tail = ` ${entry.times > 1 ? `×${entry.times} ` : ''}${ageText(entry.last, input.now)}`;
     const label = `${entryFiles(entry, pathOf)}${isClosed ? ` · ${stateText(entry)}` : ''}`, room = columns - widthOf(tail) - 4, shown = cutWords(label, room);
@@ -56,6 +64,26 @@ export function listParts(input: ListInput): ListPart[] {
     if (isOpen) parts.push(...openedParts(entry, input));
   }
   return parts;
+}
+
+const HELD = 'shows it all first';
+
+/**
+ * The list's rows as one window on them lets their buttons act: a button that writes or hands over does so only once every row of its
+ * change has been in a window, kept in `seen` for each change and width; until then its press scrolls on.
+ */
+export function seenParts(parts: readonly ListPart[], seen: Map<string, Set<number>>, window: { offset: number; bodyRows: number }, columns: number): ListPart[] {
+  return parts.map((part, y) => ({ ...part, row: part.row.flatMap((each): Row[number][] => {
+    if (!isPress(each) || (each.above === undefined && each.below === undefined)) return [each];
+    const first = y - (each.above ?? 0), rows = Array.from({ length: (each.above ?? 0) + 1 + (each.below ?? 0) }, (_, at) => at);
+    const key = JSON.stringify([each.press, columns]), shown = seen.get(key) ?? new Set<number>();
+    seen.set(key, shown);
+    for (const at of rows) if (first + at >= window.offset && first + at < window.offset + window.bodyRows) shown.add(at);
+    const next = rows.find((at) => !shown.has(at));
+    if (next === undefined) return [each];
+    const held = { ...each, unseen: first + next };
+    return rowWidth([...part.row, { text: `  ${HELD}` }]) <= columns ? [held, { text: `  ${HELD}`, isDim: true }] : [held];
+  }) }));
 }
 
 function openedParts(entry: PromptEntry, input: ListInput): ListPart[] {
