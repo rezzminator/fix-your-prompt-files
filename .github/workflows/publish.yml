@@ -1,0 +1,51 @@
+name: publish
+
+# Merging the develop -> main pull request is the release: `publish` tags the
+# merge commit fix-your-prompt-files--v{version} and creates the GitHub release from the
+# version's CHANGELOG section. ci.yml gates the pull request before the merge;
+# this re-runs no test. No tag is pushed by hand.
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish
+    if: github.event.action == 'closed' && github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: The tag is new
+        id: tag
+        run: |
+          v="$(node -p 'require("./plugins/fix-your-prompt-files/.claude-plugin/plugin.json").version')"
+          tag="fix-your-prompt-files--v$v"
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then echo "::error::$tag already exists"; exit 1; fi
+          if [ "$rc" -ne 2 ]; then echo "::error::could not look up tag $tag (git ls-remote exit $rc)"; exit 1; fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Release notes from the CHANGELOG
+        env:
+          v: ${{ steps.tag.outputs.v }}
+        run: |
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ || /^\[/ {f=0} f' CHANGELOG.md > notes.md
+          test -s notes.md
+      - run: gh release create "$tag" --target "${{ github.event.pull_request.merge_commit_sha }}" --title "fix-your-prompt-files $v" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          tag: ${{ steps.tag.outputs.tag }}
+          v: ${{ steps.tag.outputs.v }}

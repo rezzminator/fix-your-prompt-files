@@ -2,54 +2,71 @@
 
 # fix-your-prompt-files
 
-**Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in huge letters, and mends either file with one press.**
+**Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in a short notice above the prompt, and fixes either file with one press.**
 
-[![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![version](https://img.shields.io/badge/version-0.1.1-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
 
-<img src="assets/prompt-conflict.png" alt="A poster over the prompt, split by a crack: PROMPT on yellow with the order Claude followed, CONFLICT on black with the order it ignored, a fix under each" width="900">
+<img src="assets/prompt-conflict.png" alt="The notice above the prompt, one amber bar down its left edge: Two prompts disagree; the followed file, its order and why; the ignored file and its order; a button for each fix with the changed words marked under it" width="900">
 
 </div>
 
 ## What you see
 
-1. **The poster.** Before the work the conflict touches is written, a poster takes the space above the prompt. Left of the crack: the order Claude followed, its file and line, and why. Right of it: the order it ignored. It stays until you dismiss it.
-2. **A fix on each side.** Claude chose right? Change the ignored file. You wanted the other one? Change the followed file. The exact words that go and come stand above the button.
-3. **MENDED.** One press writes the change, one more press takes it back.
+1. **The notice.** Before the work the conflict touches is written, a notice appears above the prompt: the order Claude followed, its file and line, and why; then the order it ignored. It stays until you dismiss it, in the colours of your theme, and takes less room in a short terminal.
+2. **Two ways to settle it.** Claude chose right? `Yes` changes the ignored file. You wanted the other one? `No` changes the followed file. The whole change stands under its button (a short terminal shows it at the first press), marked like an editor's pen: words that stay dim, words that go struck through, words that come bold.
+3. **Fixed.** One press writes the change, one more press takes it back.
 4. **A card in the transcript** where Claude met the conflict; it says whether it is fixed by now.
-5. **One quiet line** when the same conflict turns up again, in any chat.
-6. **Better words, quietly.** A prompt that left Claude to guess, was out of date or cost steps for nothing gets one line and a suggestion, never a poster.
+5. **One quiet line** when a conflict you dismissed or fixed turns up again, in any chat. Until then each new chat that meets it shows the notice again.
+6. **Better words, quietly.** A prompt that left Claude to guess, was out of date or cost steps for nothing gets one line and a suggestion, never a notice.
 
-<img src="assets/mended.png" alt="The same poster in one piece, a stitched seam where the crack was: MENDED, the file and line written, the old and the new words" width="900">
+<img src="assets/fixed.png" alt="The same notice with a green bar: Fixed, the file and line written, the changed words marked, and that Claude knows it now" width="900">
 
 ## Install
 
 ```text
-/plugin marketplace add rezzminator/fix-your-prompt-files
+/plugin marketplace add rezzminator/professor
 /plugin install fix-your-prompt-files@professor
 ```
 
 Then start a new chat. Nothing to set up.
 
+> **Early access.** This plugin is built on Claude Code's function hooks,
+> an early-access surface that may change between releases. It is tested on
+> Claude Code 2.1.353, the version CI pins: `CLAUDE_CODE_VERSION` in
+> [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
+
 ## Keys
 
 Click a button, or press `ctrl+x` `tab` and then its letter; `esc` goes back to the prompt.
 
-| Key | On the poster |
+| Key | On the notice |
 |---|---|
-| `a` | Change the ignored file. In a short terminal the first press shows the change, the second writes it. |
-| `b` | Change the followed file |
+| `a` | Yes: change the ignored file. In a short terminal the first press shows the change, the second writes it. |
+| `b` | No: change the followed file |
 | `x` | Dismiss |
 | `u` | Undo a change just written |
 | `l` | Open the list |
 
-`/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file.
+`/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file, and a fix opens again if the old words come back. The list says how many entries it could not read.
+
+## Options
+
+Set the option in `/plugin` → fix-your-prompt-files → options, or with the environment variable, which wins:
+
+| Option | Variable | Default | What it does |
+| --- | --- | --- | --- |
+| `listDir` | `FIX_YOUR_PROMPT_FILES_LIST_DIR` | `~/.local/state/fix-your-prompt-files/list` | Where the list is kept: an absolute path or one starting with `~`. |
+
+A blank value counts as unset; any other value is logged and the default applies.
 
 ## What a press does to your file
 
 - Nothing is ever written without your press, and the whole change is on screen first.
 - It writes only where the quoted old words stand exactly once in the file, and only to a `.md`, `.mdc`, `.markdown` or `.txt` file. Otherwise it says why it cannot, and shows you the words to change by hand.
+- A file Claude named by its path is that file or none: no other file is written in its place.
+- A press writes exactly what you saw. If the entry or the file changed since, nothing is written and it asks you to press again.
+- Before the file is touched, its bytes are saved beside the list entry (`{id}.backup`). A write that fails puts them back; if that fails too, the message names the saved file. A chat that dies half way leaves it for the next one to settle.
 - A symbolic link stays a link: the file it leads to is changed.
-- If the file changed in the same moment, nothing is written and it asks you to press again.
 - Undo puts the old words back and keeps every later edit elsewhere in the file. If the text right around the change has moved on, it refuses.
 - The chat is told what now stands in the file. Other open chats read it when they next load the file.
 
@@ -63,15 +80,15 @@ Two tool descriptions, about 1,300 tokens, sent in the tool list. They never cha
 
 ## Privacy
 
-No network call, no telemetry. The list is one small JSON file per entry in `~/.local/state/fix-your-prompt-files/list` (the `listDir` setting moves it), and it holds the quoted sentences of your prompt files. A log of what the plugin did stays beside it.
+No network call, no telemetry. The list is one small JSON file per entry in `~/.local/state/fix-your-prompt-files/list` (the `listDir` setting moves it), and it holds the quoted sentences of your prompt files. After a press it also holds a full copy of the changed file, removed with the entry. `listDir` must be an absolute path or start with `~`; anything else is refused and the default is used. A log of what the plugin did stays beside it.
 
 ## What it cannot do
 
 - **The model finds the conflicts, not the plugin.** No call means Claude saw none, not that there is none.
-- **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. Other models are untested.
+- **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. The reminder line was reworded after those runs: with today's words it flagged 6 of 6 plain conflicts again, and the subtle ones were not rerun. Other models are untested.
 - **It can come after a first write.** In 1 of 5 longer tasks Claude had already written an unrelated file when it flagged; the flag still came before the file the conflict was about.
 - **It shows only conflicts that bear on the work in hand.** It does not audit your files.
-- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but cannot be mended with a press.
+- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but no press writes a fix for it: the new words are only copied to the clipboard.
 
 ## Development
 

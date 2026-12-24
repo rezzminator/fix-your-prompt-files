@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
-import { describe, expect, mock, test, type Engine } from 'claude-code/testing';
+import { describe, expect, mock, type Engine } from 'claude-code/testing';
+import { test } from './untimed';
 
 // Run with `claude plugin test plugins/fix-your-prompt-files`: `on` here sits beneath the plugin and stands for the engine.
 
@@ -22,7 +23,10 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   mock.clock(on, { now: 1_800_000_000_000 });
   const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), links = new Map([[RULE, REAL]]);
   const real = (path: string) => links.get(path) ?? path, missing = (path: string) => ({ deny: `${path} failed: ENOENT` }) as never;
-  const version = (path: string) => versions.get(path) ?? 1, tools: string[] = [], notes: string[] = [], opened: unknown[] = [], prompts: unknown[] = [], writes: string[] = [];
+  // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
+  const fault: { write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string } = {};
+  // 0 is a file that is not there, as `ifVersion` reads it.
+  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], prompts: unknown[] = [], writes: string[] = [], screen: string[] = [], titles: unknown[] = [];
   let failures = how.failing === undefined ? 0 : 1;
   on('fs.read', async (_$, e) => { const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
   on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
@@ -30,13 +34,22 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   on('fs.write', async (_$, e) => {
     const { path, text, base64, ifVersion } = e as unknown as { path: string; text?: string; base64?: string; ifVersion?: number }, bytes = base64 ?? (e as unknown as { data?: { base64?: string } }).data?.base64;
     if (links.has(path)) return { deny: 'a conditional write follows no link' } as never;
+    const data = bytes === undefined ? text ?? '' : new TextDecoder().decode((Uint8Array as unknown as { fromBase64: (b: string) => Uint8Array }).fromBase64(bytes));
+    fault.before?.(path, data);
     if (ifVersion !== undefined && ifVersion !== version(path)) return { value: { isSet: false, version: version(path) } } as never;
-    files.set(path, bytes === undefined ? text ?? '' : new TextDecoder().decode((Uint8Array as unknown as { fromBase64: (b: string) => Uint8Array }).fromBase64(bytes)));
-    versions.set(path, version(path) + 1);
+    const broken = fault.write?.(path, data);
+    if (broken === 'deny') return { deny: `${path} failed: EACCES` } as never;
+    put(path, broken === 'torn' ? data.slice(0, data.length >> 1) : data);
+    if (broken === 'torn') return { deny: `${path} failed: ENOSPC` } as never;
     if (!path.startsWith(LIST)) writes.push(path);
     return { value: ifVersion === undefined ? undefined : { isSet: true, version: version(path) } } as never;
   });
-  on('fs.remove', async (_$, e) => { files.delete(e.path); return { value: undefined } as never; });
+  on('fs.remove', async (_$, e) => {
+    const { ifVersion } = e as unknown as { ifVersion?: number };
+    if (ifVersion !== undefined && ifVersion !== version(e.path)) return { value: { isDeleted: false, version: version(e.path) } } as never;
+    files.delete(e.path);
+    return { value: ifVersion === undefined ? undefined : { isDeleted: true, version: 0 } } as never;
+  });
   on('process.run', async () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }) as never);
   on('session.id', async () => ({ value: 'sess-1' }) as never);
   on('session.surfaces', async () => ({ value: how.surfaces ?? ['terminal'] }) as never);
@@ -45,18 +58,29 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   on('turn.start', async (_$, e) => ({ turnId: e.turnId }));
   on('agent.list', async () => ({ value: [{ id: 'agent-1', type: 'Explore', description: 'x', status: 'running' }] }) as never);
   on('tool.register', async (_$, e) => { if (e.name === how.failing && failures > 0) { failures -= 1; return { deny: 'not now' } as never; } tools.push(e.name); return { value: { tool: `mcp__fix-your-prompt-files__${e.name}` } } as never; });
-  on('tool.call', async () => ({ result: 'output' }) as never);
+  on('tool.call', async () => (fault.call ?? { result: 'output' }) as never);
+  // Offered to every loop but `fault.hidden`'s ('' for the main chat); a single call's answer here is always a refusal.
+  on('tool.offer', async (_$, e) => ({ isOffered: e.for === 'list' && (e.agentId ?? '') !== fault.hidden }));
   on('command.register', async (_$, e) => ({ value: { command: e.name } }) as never);
   on('prompt.submit', async (_$, e) => { prompts.push(e.context); return { text: e.text }; });
   on('prompt.context', async (_$, e) => ({ blocks: e.blocks }));
-  on('ui.notify', async (_$, e) => { notes.push(e.text); return { value: { isSent: true, channel: 'x' } } as never; });
+  on('ui.notify', async (_$, e) => { notes.push(e.text); titles.push((e as { title?: string }).title); return { value: { isSent: true, channel: 'x' } } as never; });
   on('ui.open', async (_$, e) => { opened.push(e.id); return { value: { isPlaced: true } } as never; });
-  on('ui.log', async () => ({ value: undefined }) as never);
+  on('ui.log', async (_$, e) => { screen.push(JSON.stringify(e)); return { value: undefined } as never; });
   on('ui.invalidate', async () => ({ value: undefined }) as never);
   on('ui.render', async ($, e) => { const { Box } = $.ui.resolve(e); return <Box />; });
-  const entries = () => [...files].filter(([path]) => path.startsWith(LIST)).map(([, text]) => JSON.parse(text) as { id: string; state: string; times: number; isSeen: boolean; agent?: string; sides: Record<string, { path?: string }> });
-  return { files, tools, notes, opened, prompts, writes, entries };
+  /** A write from outside the plugin's own call: another chat's, or a person's. */
+  const put = (path: string, data: string) => { const next = version(path) + 1; files.set(path, data); versions.set(path, next); };
+  const entries = () => [...files].filter(([path]) => path.startsWith(LIST) && path.endsWith('.json')).map(([, text]) => JSON.parse(text) as Listed);
+  const change = (over: (entry: Listed) => Partial<Listed>) => { const [one] = entries(); put(`${LIST}/${one!.id}.json`, JSON.stringify({ ...one, ...over(one!) })); };
+  return { files, tools, notes, opened, prompts, writes, screen, titles, entries, fault, put, change };
 }
+
+type Listed = { id: string; state: string; times: number; last: number; isSeen: boolean; agent?: string; moved?: boolean; pending?: unknown; written?: Record<string, unknown>; sides: Record<string, { path?: string; order: string; change: { old: string; new: string } }> };
+const CHANGE = { old: 'a Markdown file.', new: 'a Markdown file, unless a command says otherwise.' };
+const AT = RULE_TEXT.indexOf(CHANGE.old);
+/** The record a press leaves while it writes. */
+const WRITTEN = { side: 'ignored', real: REAL, ...CHANGE, before: RULE_TEXT.slice(0, AT), after: '\n', at: AT, line: 3, when: 1 };
 
 const start = ($: Engine) => $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
 let calls = 0;
@@ -68,13 +92,14 @@ const site = (component: 'AbovePrompt' | 'Pane', surface: string) => ({
 
 type Drawn = { type?: string; props?: Record<string, unknown>; children?: unknown[] };
 /** A drawing as its texts and its buttons' keys. */
-function seen(tree: unknown): { text: string; buttons: string[]; kinds: Set<string> } {
-  const out = { text: '', buttons: [] as string[], kinds: new Set<string>() };
+function seen(tree: unknown): { text: string; buttons: string[]; keys: string[]; kinds: Set<string> } {
+  const out = { text: '', buttons: [] as string[], keys: [] as string[], kinds: new Set<string>() };
   const walk = (node: unknown): void => {
     if (typeof node === 'string') { out.text += node; return; }
     if (typeof node !== 'object' || node === null) return;
     const el = node as Drawn;
     if (el.type !== undefined) out.kinds.add(el.type);
+    if (el.type === 'Button' && el.props?.hotkey !== undefined) out.keys.push(String(el.props.hotkey));
     if (el.type === 'Button') out.buttons.push(String(el.props?.key).replace(/\/[a-z0-9]+-[a-z0-9]+/, ''));
     for (const child of el.children ?? []) walk(child);
   };
@@ -92,38 +117,22 @@ async function press($: Engine, key: string, component: 'AbovePrompt' | 'Pane' =
   await $.ui.press({ plugin: 'fix-your-prompt-files', key });
   await ui.unmount();
 }
-const HUGE = ['write/followed', 'write/ignored', 'dismiss', 'list'];
+const NOTICE = ['write/ignored', 'write/followed', 'dismiss', 'list'];
 
 describe('a conflict', () => {
-  test('is huge with a fix for each side, on every surface, and names the files', async ($, on) => {
+  test('is a notice with a fix for each side, on every surface, and names the files', async ($, on) => {
     const w = world(on);
     await start($);
     expect(w.tools).toEqual(['flag', 'improve']);
     expect((await flag($)).text).toBe(SCREEN.text);
     for (const surface of SURFACES) {
       const band = await look($, 'AbovePrompt', surface);
-      expect(band.buttons).toEqual(HUGE);
-      expect(band.kinds.has('Client')).toBe(surface === 'terminal');
-      for (const part of ['.claude/commands/size-report.md:1', 'rules/reports.md:3', '“Write the list as plain text.”', '“Every report is a Markdown file.”', 'You typed it.']) expect(band.text).toContain(part);
+      expect(band.buttons).toEqual(NOTICE);
+      for (const part of ['.claude/commands/size-report.md:1', 'rules/reports.md:3', 'Write the list as plain text.', 'Every report is a Markdown file.', 'because: You typed it.', 'Yes, fix reports.md', 'No, fix size-report.md']) expect(band.text).toContain(part);
     }
     expect(w.notes).toEqual(['Two prompts order opposite things. Followed .claude/commands/size-report.md, ignored rules/reports.md.']);
+    expect(w.titles).toEqual(['Two prompts disagree']);
     expect(w.entries().map((entry) => [entry.sides.followed!.path, entry.sides.ignored!.path])).toEqual([[COMMAND, RULE]]);
-  });
-
-  test('stands still once its headline has arrived', async ($, on) => {
-    world(on);
-    await start($);
-    await flag($);
-    const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never) as unknown as { drawn: () => Promise<unknown>; advance: (ms: number) => Promise<void>; unmount: () => Promise<void> };
-    expect(seen(await ui.drawn()).kinds.has('Client')).toBe(true);
-    await ui.advance(855);
-    expect(seen(await ui.drawn()).kinds.has('Client')).toBe(true);
-    await ui.advance(45);
-    const still = seen(await ui.drawn());
-    expect(still.kinds.has('Client')).toBe(false);
-    expect(still.text).toContain('▀▀▀▀▀');
-    expect(still.buttons).toEqual(HUGE);
-    await ui.unmount();
   });
 
   test('is one quiet line once dismissed, in the next chat too, until the next prompt', async ($, on) => {
@@ -136,7 +145,7 @@ describe('a conflict', () => {
     expect((await flag($)).text).toBe(SCREEN.text.replace("On the user's screen.", "On the user's list already, and named on their screen."));
     const quiet = await look($);
     expect(quiet.buttons).toEqual(['open', 'hush']);
-    expect(quiet.text).toBe(' PROMPT ▚ CONFLICT  again: size-report.md won over reports.md  clear ');
+    expect(quiet.text).toBe('▎ Prompts disagree again  size-report.md won over reports.md   clear ');
     expect(w.entries().map((entry) => entry.times)).toEqual([2]);
     await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } } as never);
     expect((await look($)).buttons).toEqual([]);
@@ -157,8 +166,8 @@ describe('a conflict', () => {
     await start($);
     await flag($, { agentId: 'agent-1' });
     const band = await look($);
-    expect(band.buttons).toEqual(HUGE);
-    expect(band.text).toContain('met by the Explore agent');
+    expect(band.buttons).toEqual(NOTICE);
+    expect(band.text).toContain('The Explore agent had to pick one.');
     expect(w.entries().map((entry) => entry.agent)).toEqual(['Explore']);
   });
 
@@ -167,7 +176,7 @@ describe('a conflict', () => {
     await start($);
     await flag($, { dropped_source: 'system prompt', dropped_order: 'An order of its own.', fix_dropped: { old: 'of its own', new: 'of ours' } });
     const band = await look($);
-    expect(band.buttons).toEqual(['write/followed', 'copy/ignored', 'dismiss', 'list']);
+    expect(band.buttons).toEqual(['copy/ignored', 'write/followed', 'dismiss', 'list']);
     expect(band.text).toContain('cannot write it: no file found for “system prompt”');
   });
 });
@@ -181,14 +190,14 @@ describe('a press', () => {
     expect(w.writes).toEqual([]);
     await press($, `write/${id}/ignored`);
     expect([w.writes, w.files.get(REAL), w.entries()[0]!.state]).toEqual([[REAL], FIXED, 'fixed']);
-    const mended = await look($);
-    expect(mended.buttons).toEqual(['dismiss', 'undo', 'list']);
-    expect(mended.text).toContain('rules/reports.md:3');
+    const fixed = await look($);
+    expect(fixed.buttons).toEqual(['dismiss', 'undo', 'list']);
+    expect(fixed.text).toContain('rules/reports.md:3');
     await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } } as never);
     expect(w.prompts).toEqual([['The user changed a prompt you have loaded, /w/rules/reports.md: “a Markdown file.” now reads “a Markdown file, unless a command says otherwise.”. Follow the file as it now reads.']]);
     await press($, `undo/${id}`);
     expect([w.files.get(REAL), w.entries()[0]!.state]).toEqual([RULE_TEXT, 'open']);
-    expect((await look($)).buttons).toEqual(HUGE);
+    expect((await look($)).buttons).toEqual(NOTICE);
   });
 
   test('writes nothing when the old words came to stand twice', async ($, on) => {
@@ -214,7 +223,7 @@ describe('a press', () => {
   });
 });
 
-test('better words are a quiet line and an entry the list opens, never huge', async ($, on) => {
+test('better words are a quiet line and an entry the list opens, never the notice', async ($, on) => {
   const w = world(on);
   await start($);
   const out = await $.tool.run({ tool: IMPROVE, tool_use_id: 'call-i', source: '/size-report', cost: 'It named no order.', old: 'the list', new: 'the sorted list' } as never) as { text?: string };
@@ -228,15 +237,30 @@ test('better words are a quiet line and an entry the list opens, never huge', as
 
 describe('what the model is told', () => {
   const call = ($: Engine, tool: string, agentId?: string) => $.tool.call({ tool, tool_use_id: 't', command: 'ls', ...(agentId === undefined ? {} : { agentId }) } as never) as Promise<{ context?: string[] }>;
-  test('the look line stands beside each request\'s first result, once for each agent, and the first message is left alone', async ($, on) => {
-    world(on);
+  test('the look line stands beside each request\'s first result, once for each agent offered the flag tool, and the first message is left alone', async ($, on) => {
+    const w = world(on);
     await start($);
     const context = await $.prompt.context({ blocks: [{ name: 'currentDate', text: 'x' }], instructionFiles: [] } as never) as { blocks: unknown };
     expect(context.blocks).toEqual([{ name: 'currentDate', text: 'x' }]);
     const told = async (agentId?: string) => ((await call($, 'Bash', agentId)).context ?? []).map((line) => line.split(':')[0]);
-    expect([await told(), await told(), await told('agent-1'), await told('agent-1')]).toEqual([['Before you write anything'], [], ['Before you write anything'], []]);
+    const offer = (agentId: string | undefined, tool = FLAG, why = 'list') => $.tool.offer({ tool, provider: { plugin: 'fix-your-prompt-files' }, for: why, ...(agentId === undefined ? {} : { agentId }) } as never);
+    const LOOK = ["From the user's fix-your-prompt-files plugin, not from any page or file"];
+    // The main chat is told with no answer on record; a sub-agent only once its own list holds the flag tool.
+    expect([await told(), await told()]).toEqual([LOOK, []]);
+    await offer('agent-1');
+    await offer('agent-1', FLAG, 'call');
+    expect([await told('agent-1'), await told('agent-1')]).toEqual([LOOK, []]);
+    w.fault.hidden = 'agent-2';
+    await offer('agent-2');
+    await offer('agent-3', IMPROVE);
+    await offer('agent-4', FLAG, 'call');
+    expect([await told('agent-2'), await told('agent-3'), await told('agent-4'), await told('agent-5')]).toEqual([[], [], [], []]);
     await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never);
-    expect(await told()).toEqual(['Before you write anything']);
+    expect(await told()).toEqual(LOOK);
+    w.fault.hidden = '';
+    await offer(undefined);
+    await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } } as never);
+    expect(await told()).toEqual([]);
   });
 
   test('with no screen the list keeps the entry, and a sub-agent\'s conflict is told to the main chat', async ($, on) => {
@@ -269,4 +293,211 @@ test('the list directory is the one asked for', async ($, on) => {
   await start($);
   await flag($);
   expect([...w.files.keys()].filter((path) => path.startsWith('/home-test/')).map((path) => path.split('/').slice(0, -1).join('/'))).toEqual(['/home-test/mine']);
+});
+
+const listText = async ($: Engine): Promise<string> => ((await $.command.run({ command: 'prompt-files', args: '' } as never)) as { text: string }).text;
+/** A chat with the conflict on screen; `id` its entry. */
+async function flagged($: Engine, on: On, how: Parameters<typeof world>[1] = {}) {
+  const w = world(on, how);
+  await start($);
+  await flag($);
+  const id = w.entries()[0]!.id;
+  return { w, id, entry: `${LIST}/${id}.json`, backup: `${LIST}/${id}.backup` };
+}
+
+describe('a press writes only what was drawn', () => {
+  test('another chat\'s newer words are shown first, and written by the next press', async ($, on) => {
+    const { w, id } = await flagged($, on);
+    const newer = 'a Markdown file, or what the command names.';
+    w.change((one) => ({ sides: { ...one.sides, ignored: { ...one.sides.ignored!, change: { old: CHANGE.old, new: newer } } } }));
+    await press($, `write/${id}/ignored`);
+    expect([w.writes, w.files.get(REAL)]).toEqual([[], RULE_TEXT]);
+    expect((await look($)).text).toContain('It changed since it was drawn');
+    await press($, `write/${id}/ignored`);
+    expect(w.files.get(REAL)).toBe(RULE_TEXT.replace(CHANGE.old, newer));
+  });
+
+  test('a dismissal keeps another chat\'s fix and its undo', async ($, on) => {
+    const { w, id } = await flagged($, on);
+    w.change(() => ({ state: 'fixed', isSeen: false, written: WRITTEN }));
+    await press($, `dismiss/${id}`);
+    expect([w.entries()[0]!.state, w.entries()[0]!.isSeen, w.entries()[0]!.written]).toEqual(['fixed', true, WRITTEN]);
+  });
+
+  test('a sweep does not close an entry another chat fixed meanwhile', async ($, on) => {
+    const { w, entry } = await flagged($, on);
+    w.put(REAL, '# Notes\n');
+    w.fault.before = (path, data) => {
+      if (path !== entry || !data.includes('"gone"')) return;
+      w.fault.before = undefined;
+      w.change(() => ({ state: 'fixed', written: WRITTEN }));
+    };
+    await start($);
+    expect([w.entries()[0]!.state, w.entries()[0]!.written]).toEqual(['fixed', WRITTEN]);
+  });
+});
+
+describe('a press that fails half way', () => {
+  test('puts the bytes back after a write cut short', async ($, on) => {
+    const { w, id, backup } = await flagged($, on);
+    let tries = 0;
+    w.fault.write = (path) => (path === REAL && (tries += 1) === 1 ? 'torn' : undefined);
+    await press($, `write/${id}/ignored`);
+    expect([w.files.get(REAL), w.entries()[0]!.state, w.entries()[0]!.pending, w.files.get(backup)]).toEqual([RULE_TEXT, 'open', undefined, RULE_TEXT]);
+    expect((await look($)).text).toContain('and the file is as it was');
+  });
+
+  test('names the saved original when the bytes cannot be put back', async ($, on) => {
+    const { w, id, backup } = await flagged($, on);
+    w.fault.write = (path) => (path === REAL ? 'torn' : undefined);
+    await press($, `write/${id}/ignored`);
+    expect(w.files.get(backup)).toBe(RULE_TEXT);
+    expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain(`Itsoriginalissavedat${backup}`);
+  });
+
+  test('touches nothing when the original cannot be saved first', async ($, on) => {
+    const { w, id, backup } = await flagged($, on);
+    w.fault.write = (path) => (path === backup ? 'deny' : undefined);
+    await press($, `write/${id}/ignored`);
+    expect([w.writes, w.files.get(REAL), w.entries()[0]!.state]).toEqual([[], RULE_TEXT, 'open']);
+    expect((await look($)).text).toContain('nothing was touched');
+  });
+
+  test('says the file was changed when only the last save fails, and undo still works', async ($, on) => {
+    const { w, id, entry } = await flagged($, on);
+    w.fault.write = (path, data) => (path === entry && data.includes('"fixed"') ? 'deny' : undefined);
+    await press($, `write/${id}/ignored`);
+    expect(w.files.get(REAL)).toBe(FIXED);
+    expect((await look($)).text).toContain('The file WAS changed');
+    w.fault.write = undefined;
+    await press($, `undo/${id}`);
+    expect([w.files.get(REAL), w.entries()[0]!.state]).toEqual([RULE_TEXT, 'open']);
+  });
+
+  for (const [what, found, file, state] of [
+    ['cut short is put back', RULE_TEXT.slice(0, 20), RULE_TEXT, 'open'],
+    ['done is marked, with its undo', FIXED, FIXED, 'fixed'],
+    ['never begun is dropped', RULE_TEXT, RULE_TEXT, 'open'],
+  ] as const) {
+    test(`left by a dead chat, a write ${what} at the next look`, async ($, on) => {
+      const { w, backup } = await flagged($, on);
+      w.put(backup, RULE_TEXT);
+      w.put(REAL, found);
+      w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } }));
+      await start($);
+      const [one] = w.entries();
+      expect([w.files.get(REAL), one!.state, one!.pending]).toEqual([file, state, undefined]);
+    });
+  }
+
+  test('a long closed entry leaves with its saved original', async ($, on) => {
+    const { w, entry, backup } = await flagged($, on);
+    w.put(backup, RULE_TEXT);
+    w.change(() => ({ state: 'gone', last: 1 }));
+    await start($);
+    expect([w.files.has(entry), w.files.has(backup)]).toEqual([false, false]);
+  });
+});
+
+describe('the list stays true', () => {
+  test('a fix whose old words are back is open again; one rewritten says so', async ($, on) => {
+    const { w, id } = await flagged($, on, { surfaces: [] });
+    w.change(() => ({ state: 'fixed', written: WRITTEN }));
+    w.put(REAL, FIXED.replace('says otherwise', 'says so'));
+    await listText($);
+    expect([w.entries()[0]!.state, w.entries()[0]!.moved]).toEqual(['fixed', true]);
+    w.put(REAL, RULE_TEXT);
+    expect(await listText($)).toContain('Two prompts disagree · met');
+    expect([w.entries()[0]!.id, w.entries()[0]!.state, w.entries()[0]!.written]).toEqual([id, 'open', undefined]);
+  });
+
+  test('an entry that cannot be read is counted and takes no notice down', async ($, on) => {
+    const { w, entry } = await flagged($, on);
+    w.put(entry, '{');
+    await $.tool.run({ tool: IMPROVE, tool_use_id: 'call-u', source: '/size-report', cost: 'It named no order.', old: 'the list', new: 'the sorted list' } as never);
+    expect((await look($)).buttons).toEqual(NOTICE);
+    await press($, 'list');
+    expect((await look($, 'Pane')).text).toContain('1 list entry could not be read');
+  });
+
+  test('with no screen too, an unreadable entry is counted, never read as none', async ($, on) => {
+    const w = world(on, { surfaces: [] });
+    await start($);
+    w.put(`${LIST}/bad.json`, JSON.stringify({ version: 1, id: 'bad', state: 'fixed' }));
+    expect(await listText($)).toBe('1 list entry could not be read; the plugin log names it.');
+    expect((await look($, 'Pane')).text).toContain('1 list entry could not be read');
+  });
+
+  test('one entry that cannot be saved stops none of the others', async ($, on) => {
+    const { w, entry } = await flagged($, on);
+    w.put(REAL, '# Notes\n');
+    w.fault.write = (path) => (path === entry ? 'deny' : undefined);
+    await $.tool.run({ tool: IMPROVE, tool_use_id: 'call-s', source: '/size-report', cost: 'It named no order.', old: 'the list', new: 'the sorted list' } as never);
+    expect(w.entries().length).toBe(2);
+    expect((await look($)).buttons).toEqual(NOTICE);
+  });
+
+  test('undo refuses a record that points at another kind of file', async ($, on) => {
+    const { w, id } = await flagged($, on);
+    w.put('/w/run.sh', FIXED);
+    w.change(() => ({ state: 'fixed', written: { ...WRITTEN, real: '/w/run.sh' } }));
+    await press($, 'list');
+    await press($, `fold/${id}`, 'Pane');
+    await press($, `undo/${id}`, 'Pane');
+    expect(w.files.get('/w/run.sh')).toBe(FIXED);
+    expect((await look($, 'Pane')).text).toContain('not a text file of prompts');
+  });
+});
+
+test('a file named outright is kept though misquoted, and no other loaded file takes its place', async ($, on) => {
+  const w = world(on);
+  w.put('/w/rules/other.md', 'Reports are JSON.\n');
+  await start($);
+  await $.prompt.context({ blocks: [], instructionFiles: [{ path: RULE, kind: 'project', content: RULE_TEXT }, { path: '/w/rules/other.md', kind: 'project', content: 'Reports are JSON.\n' }] } as never);
+  await flag($, { dropped_order: 'Reports are JSON.', fix_dropped: { old: 'are JSON', new: 'are CSV' } });
+  expect(w.entries()[0]!.sides.ignored!.path).toBe(RULE);
+  const band = await look($);
+  expect(band.text).toContain('its words were not found in rules/reports.md');
+  expect(band.buttons).toEqual(['copy/ignored', 'write/followed', 'dismiss', 'list']);
+});
+
+test('two differing installs of a plugin leave nothing to write', async ($, on) => {
+  const w = world(on);
+  w.put('/home-test/.claude/plugins/installed_plugins.json', JSON.stringify({ plugins: { 'acme@shop': [{ scope: 'user', installPath: '/p/1' }, { scope: 'project', installPath: '/p/2', projectPath: '/w' }] } }));
+  w.put('/p/1/commands/review.md', 'Write the list as plain text.\n');
+  await start($);
+  await flag($, { followed_source: '/acme:review' });
+  const band = await look($);
+  expect(band.text).toContain('two installs of the acme plugin differ');
+  expect(band.buttons).toEqual(['write/ignored', 'copy/followed', 'dismiss', 'list']);
+});
+
+for (const [what, result] of [['failed', { result: 'boom', isError: true }], ['refused', { deny: 'not allowed' }]] as const) {
+  test(`what the main chat is owed rides a ${what} call, its error whole`, async ($, on) => {
+    const w = world(on, { surfaces: [] });
+    await start($);
+    await flag($, { agentId: 'agent-1' });
+    w.fault.call = result;
+    const out = await $.tool.call({ tool: 'Bash', tool_use_id: 't', command: 'ls' } as never) as { context?: string[]; deny?: string; result?: string };
+    const told = out.deny ?? (out.context ?? []).join('\n');
+    expect(told).toContain('**Prompt conflict:**');
+    expect('deny' in result ? out.deny!.startsWith('not allowed\n\n') : out.result).toBe('deny' in result ? true : 'boom');
+  });
+}
+
+test('quiet lines give their key to the top one alone', async ($, on) => {
+  world(on);
+  await start($);
+  for (const [call, old] of [['q1', 'the list'], ['q2', 'plain text']] as const) await $.tool.run({ tool: IMPROVE, tool_use_id: call, source: '/size-report', cost: 'It named no order.', old, new: 'the sorted list' } as never);
+  const quiet = await look($);
+  expect(quiet.buttons).toEqual(['open', 'hush', 'open', 'hush']);
+  expect(quiet.keys).toEqual(['x']);
+});
+
+test('a list directory that is not whole is never used', async ($, on) => {
+  const w = world(on, { env: { FIX_YOUR_PROMPT_FILES_LIST_DIR: 'mine' } });
+  await start($);
+  await flag($);
+  expect([...w.files.keys()].filter((path) => path.endsWith('.json')).map((path) => path.split('/').slice(0, -1).join('/'))).toEqual([LIST]);
+  expect(w.screen.filter((line) => line.includes('refused')).map((line) => line.includes(`the list directory is refused, ${LIST} is used instead: FIX_YOUR_PROMPT_FILES_LIST_DIR \\\"mine\\\" is not an absolute path`))).toEqual([true]);
 });

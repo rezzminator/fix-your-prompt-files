@@ -2,8 +2,9 @@
 
 const MARK = /^\p{M}$|^[\u200b-\u200d\u2060\ufe00-\ufe0f]$/u;
 const WIDE = /^[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]$|^\p{Emoji_Presentation}$/u;
-/** Characters that move, hide or reorder what is shown around them. */
-const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu;
+/** Characters that move, hide or reorder what is shown around them: controls but tab and newline, format characters (the
+ * tag block whole), line and paragraph separators. A joiner between two emoji makes one picture of them and is none. */
+const UNSEEN = /(?!(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])\u200d(?=\p{Extended_Pictographic}))(?![\t\n])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{e0000}-\u{e007f}]/gu;
 
 const cellsOf = (ch: string): number => (MARK.test(ch) ? 0 : WIDE.test(ch) ? 2 : 1);
 
@@ -36,6 +37,13 @@ export function cutEnd(text: string, width: number): string {
   return `${out.trimEnd()}…`;
 }
 
+/** `text` in at most `width` cells, its end cut at a word where one can be, with an ellipsis. */
+export function cutWords(text: string, width: number): string {
+  if (widthOf(text) <= width) return text;
+  const head = cutEnd(text, width).slice(0, -1), at = head.lastIndexOf(' ');
+  return head === '' ? cutEnd(text, width) : `${(/\s/.test(text[head.length] ?? '') || at < 1 ? head : head.slice(0, at)).trimEnd()}…`;
+}
+
 /** A path in at most `width` cells, its start cut: the file name is what tells it apart. */
 export function cutStart(text: string, width: number): string {
   if (widthOf(text) <= width) return text;
@@ -48,7 +56,9 @@ export function cutStart(text: string, width: number): string {
     out = chars[i]! + out;
     used += cells;
   }
-  return `…${out}`;
+  // A folder cut in two goes whole where one is left after it; folders already whole all stay.
+  const isWhole = text[text.length - out.length - 1] === '/', slash = out.indexOf('/');
+  return `…${!isWhole && slash > 0 ? out.slice(slash) : out}`;
 }
 
 /** `text` broken into rows of at most `width` cells, at spaces where it can; each line of `text` starts a row. */
@@ -73,11 +83,11 @@ export function wrap(text: string, width: number): string[] {
   return rows;
 }
 
-/** `rows` cut to `most`, the last one kept ending in an ellipsis when rows were lost. */
+/** `rows` cut to `most`, one at least, the last one kept ending in an ellipsis when rows were lost. */
 export function cutRows(rows: readonly string[], most: number, width: number): string[] {
   if (rows.length <= most) return [...rows];
   const kept = rows.slice(0, Math.max(1, most)), last = kept.length - 1;
-  kept[last] = widthOf(kept[last]!) < width ? `${kept[last]!}…` : cutEnd(`${kept[last]!}…`, width);
+  kept[last] = cutWords(`${kept[last]!}…`, width).replace(/……$/, '…');
   return kept;
 }
 
