@@ -1,6 +1,6 @@
 {
   "name": "fix-your-prompt-files",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "When two of your loaded prompt files (CLAUDE.md, rules, commands, skills, agents, memories) order opposite things, a short notice above the prompt shows both orders, the one Claude followed and why, with a fix for each side that one press writes and one press undoes. Badly worded prompts get better words, quietly.",
   "license": "MIT",
   "author": {

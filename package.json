@@ -1,6 +1,6 @@
 {
   "name": "fix-your-prompt-files",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "A Claude Code plugin that shows when two loaded prompt files order opposite things, and mends either file with one press.",
   "type": "module",

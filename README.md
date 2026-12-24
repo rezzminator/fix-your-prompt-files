@@ -4,7 +4,7 @@
 
 **Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in a short notice above the prompt, and fixes either file with one press.**
 
-[![version](https://img.shields.io/badge/version-0.1.0-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
+[![version](https://img.shields.io/badge/version-0.1.1-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
 
 <img src="assets/prompt-conflict.png" alt="The notice above the prompt, one amber bar down its left edge: Two prompts disagree; the followed file, its order and why; the ignored file and its order; a button for each fix with the changed words marked under it" width="900">
 
@@ -88,7 +88,7 @@ No network call, no telemetry. The list is one small JSON file per entry in `~/.
 - **Subtle conflicts are unproven.** In our runs on Opus 5.6 it flagged 6 of 6 plain conflicts, and 9 of 9 runs over three subtle ones we made up. Three made-up cases say little about yours. The reminder line was reworded after those runs: with today's words it flagged 6 of 6 plain conflicts again, and the subtle ones were not rerun. Other models are untested.
 - **It can come after a first write.** In 1 of 5 longer tasks Claude had already written an unrelated file when it flagged; the flag still came before the file the conflict was about.
 - **It shows only conflicts that bear on the work in hand.** It does not audit your files.
-- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but cannot be fixed with a press.
+- **A prompt with no file** (a system prompt given on the command line) is named and quoted, but no press writes a fix for it: the new words are only copied to the clipboard.
 
 ## Development
 
