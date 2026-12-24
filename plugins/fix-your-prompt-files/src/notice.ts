@@ -43,6 +43,14 @@ export const KEYS = { ignored: 'f', followed: 'n', wording: 'f', undo: 'u', list
 export const letterPress = (letter: string, component: string, drawn: ReadonlyMap<string, Press>, isListed: boolean): Press | undefined =>
   component === 'Pane' ? undefined : drawn.get(letter) ?? (letter === KEYS.list && isListed ? { does: 'list' } : undefined);
 
+/** The letters a notice answers: its drawn buttons' own, and on a change too long for it that side's letter, which opens the list as `l` does. */
+export function noticeKeys(rows: readonly Row[], turned?: 'followed' | 'ignored'): Map<string, Press> {
+  const keys = new Map(rows.flatMap((row) => row.filter(isPress)).flatMap((part): [string, Press][] => (part.hotkey === undefined ? [] : [[part.hotkey, part.press]])));
+  const list = keys.get(KEYS.list);
+  if (turned !== undefined && list !== undefined && !keys.has(KEYS[turned])) keys.set(KEYS[turned], list);
+  return keys;
+}
+
 /** How much is drawn: everything, or less where the room is short. */
 type Cut = { isAiry: boolean; isWhy: boolean; orderRows: number; isChange: boolean; isTight?: boolean; isSmall?: boolean };
 const WHOLE: Cut = { isAiry: true, isWhy: true, orderRows: Infinity, isChange: true };
@@ -224,7 +232,7 @@ export function noticeOf(input: NoticeInput): Row[] {
   const { entry } = input, dismiss = (): PressPart => button('dismiss', { does: 'dismiss', id: entry.id }, KEYS.leave, room);
   let rows: Row[] = [];
   for (const cut of CUTS) {
-    const see = cut.isTight === true && entry.state === 'open' ? [button('See the fix…', { does: 'turn', id: entry.id, side: 'ignored' }, KEYS.ignored, room)] : [];
+    const see = cut.isTight === true && entry.state === 'open' ? (['ignored', 'followed'] as const).map((side) => button(`fix ${side}…`, { does: 'turn', id: entry.id, side }, KEYS[side], room)) : [];
     // In the shortest rooms the list opens on this entry, which shows all that was cut.
     const list = button(cut.isSmall === true ? 'list' : listLabel(input.open), cut.isTight === true ? { does: 'open', id: entry.id } : { does: 'list' }, KEYS.list, room);
     rows = [...conflictRows(input, cut), ...said, ...(cut.isAiry ? [[] as Row] : []), ...footerRows([dismiss(), ...see, list], room)];

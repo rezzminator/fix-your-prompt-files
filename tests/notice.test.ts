@@ -3,7 +3,7 @@ import type { PromptCheck, PromptEntry } from '../plugins/fix-your-prompt-files/
 import { cardRows, listParts, quietRows, quietText, seenParts } from '../plugins/fix-your-prompt-files/src/list';
 import { changeParts, changeRows } from '../plugins/fix-your-prompt-files/src/marked';
 import { isPress, rowWidth, type Row } from '../plugins/fix-your-prompt-files/src/node';
-import { fileNames, letterPress, noticeOf, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
+import { fileNames, letterPress, noticeKeys, noticeOf, undoPress, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
 import { cutEnd, cutRows, cutStart, cutWords, widthOf, wrap } from '../plugins/fix-your-prompt-files/src/text';
 
 const ORDER = 'Every report is a Markdown file in `docs/reports/`; no report is written in another format.';
@@ -145,7 +145,8 @@ describe('the notice', () => {
   it.each<[string, Row[], string[]]>([
     ['room for all', draw(150, 30), ['f:write/ignored', 'n:write/followed', 'q:dismiss', 'l:list']],
     ['no room for the changes', draw(150, 9), ['f:turn/ignored', 'n:turn/followed', 'q:dismiss', 'l:list']],
-    ['the shortest', draw(150, 6), ['q:dismiss', 'f:turn/ignored', 'l:open']],
+    ['the orders cut to a row each', draw(80, 7), ['q:dismiss', 'f:turn/ignored', 'n:turn/followed', 'l:open']],
+    ['the shortest', draw(150, 6), ['q:dismiss', 'f:turn/ignored', 'n:turn/followed', 'l:open']],
     ['turned to one side', draw(75, 7, { turned: 'ignored' }), ['f:write/ignored', 'n:turn/followed', 'q:back']],
     ['turned to the other side', draw(75, 7, { turned: 'followed' }), ['n:write/followed', 'f:turn/ignored', 'q:back']],
     ['turned, longer than the room', draw(75, 7, { turned: 'ignored', entry: long() }), ['l:open', 'n:turn/followed', 'q:back']],
@@ -259,6 +260,15 @@ describe('the other places', () => {
   });
 });
 
+it.each([
+  ['ignored', 'a change that fits', entry(), { f: 'write', n: 'turn', q: 'back' }],
+  ['ignored', 'a change longer than the room, whose own letter opens the list', long(), { f: 'open', l: 'open', n: 'turn', q: 'back' }],
+  ['followed', 'a change longer than the room, whose own letter opens the list', long(), { f: 'turn', l: 'open', n: 'open', q: 'back' }],
+] as const)('a notice turned to the %s side, %s', (side, _name, one, expected) => {
+  const keys = noticeKeys(draw(75, 7, { turned: side, entry: one }), side);
+  expect(Object.fromEntries([...keys].map(([letter, press]) => [letter, press.does]).sort())).toEqual(expected);
+});
+
 describe('a list button that writes waits for its whole change to have been shown', () => {
   const parts = listParts({ entries: [entry()], open: 'e1', checks, said: {}, columns: 98, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false });
   const find = (list: typeof parts, does: string) => list.flatMap((part, y) => part.row.filter(isPress).filter((press) => press.press.does === does && 'side' in press.press && press.press.side === 'ignored').map((press) => ({ y, press })))[0]!;
@@ -284,6 +294,29 @@ describe('a list button that writes waits for its whole change to have been show
     const list = listParts({ entries: [entry()], open: 'e1', checks: { ...checks, ...over }, said: {}, columns: 98, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false });
     const at = list.findIndex((part) => part.row.filter(isPress).some((each) => each.press.does === does && 'side' in each.press && each.press.side === name));
     expect(seenParts(list, new Map(), { offset: at, bodyRows: 1 }, 98)[at]!.row.filter(isPress)[0]!.unseen).toBe(at + 1);
+  });
+  it.each([
+    ['one row past the end', parts.length - 10 + 1, 10],
+    ['far past the end of a list that got shorter', 299, parts.length],
+  ])('a window told to stand %s stands at the end', (_name, offset, bodyRows) => {
+    const seen = new Map<string, Set<number>>(), end = new Map<string, Set<number>>();
+    seenParts(parts, seen, { offset, bodyRows }, 98);
+    seenParts(parts, end, { offset: parts.length - bodyRows, bodyRows }, 98);
+    expect([...seen.values()].some((rows) => rows.size > 0)).toBe(true);
+    expect(seen).toEqual(end);
+  });
+  it('counts nothing while the window may still move, and scrolls no further than the end', () => {
+    const seen = new Map<string, Set<number>>(), held = (window: { offset: number; bodyRows: number; isMoving?: boolean }) => find(seenParts(parts, seen, window, 98), 'write').press.unseen;
+    expect(held({ offset: 0, bodyRows: parts.length, isMoving: true })).toBe(0);
+    // Nor does the row say why it waits: the window it would speak of is not known yet.
+    expect(textOf(seenParts(parts, new Map(), { offset: 0, bodyRows: parts.length, isMoving: true }, 98)[y]!.row)).not.toContain('shows it all first');
+    expect(held({ offset: 0, bodyRows: parts.length - y + 1, isMoving: true })).toBe(y - 1);
+    expect(held({ offset: 0, bodyRows: parts.length })).toBeUndefined();
+  });
+  it('lets the undo of a change written in this chat act at once, and no other undo', () => {
+    const fixed = listParts({ entries: [written()], open: 'e1', checks, said: {}, columns: 98, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false });
+    const held = (one: PromptEntry) => seenParts(fixed, new Map(), { offset: 0, bodyRows: 1 }, 98, new Set([JSON.stringify(undoPress(one))])).flatMap((part) => part.row.filter(isPress)).find((each) => each.press.does === 'undo')!.unseen !== undefined;
+    expect([held(written()), held(written('/w/CLAUDE.md', 'other words'))]).toEqual([false, true]);
   });
   it('says why it waits where the row has room, and counts afresh at another width', () => {
     const seen = new Map<string, Set<number>>(), row = (columns: number) => textOf(seenParts(parts, seen, { offset: y, bodyRows: 1 }, columns)[y]!.row);

@@ -1,5 +1,5 @@
 import type { On } from 'claude-code';
-import { describe, expect, mock, type Engine } from 'claude-code/testing';
+import { describe, expect, mock, type Engine, type MockClock } from 'claude-code/testing';
 import { test } from './untimed';
 
 // Run with `claude plugin test plugins/fix-your-prompt-files`: `on` here sits beneath the plugin and stands for the engine.
@@ -17,19 +17,20 @@ const CALL = {
 const FIXED = RULE_TEXT.replace('a Markdown file.', 'a Markdown file, unless a command says otherwise.');
 const SCREEN = { text: "On the user's screen. Go on with the work, and open your final reply with one line: **Prompt conflict:** the two prompts, what each orders, the one you followed." };
 
+let clock: MockClock;
 /** Files in memory, `RULE` a symbolic link to `REAL`; `surfaces` empty is a run with no screen. */
 function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string, string>; failing?: string } = {}) {
   mock.env(on, { HOME: '/home-test', ...how.env });
-  mock.clock(on, { now: 1_800_000_000_000 });
-  const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), links = new Map([[RULE, REAL]]);
+  clock = mock.clock(on, { now: 1_800_000_000_000 });
+  const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), mtimes = new Map<string, number>(), links = new Map([[RULE, REAL]]);
   const real = (path: string) => links.get(path) ?? path, missing = (path: string) => ({ deny: `${path} failed: ENOENT` }) as never;
   // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
   const fault: { hangs?: boolean; write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string; drop?: string } = {};
   // 0 is a file that is not there, as `ifVersion` reads it.
-  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], order: string[] = [], prompts: unknown[] = [], sent: { text: string }[] = [], writes: string[] = [], screen: string[] = [], runs: string[] = [], titles: unknown[] = [];
+  const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], order: string[] = [], prompts: unknown[] = [], sent: { text: string }[] = [], writes: string[] = [], screen: string[] = [], runs: string[] = [], redraws: string[] = [], titles: unknown[] = [];
   let failures = how.failing === undefined ? 0 : 1;
   on('fs.read', async (_$, e) => { const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
-  on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
+  on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: mtimes.get(path) ?? 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
   on('fs.list', async (_$, e) => { order.push('read'); const inside = [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)); if (inside.length === 0) return missing(e.path); return { value: inside.map((path) => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false })) } as never; });
   on('fs.write', async (_$, e) => {
     const { path, text, base64, ifVersion } = e as unknown as { path: string; text?: string; base64?: string; ifVersion?: number }, bytes = base64 ?? (e as unknown as { data?: { base64?: string } }).data?.base64;
@@ -67,13 +68,14 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   on('ui.notify', async (_$, e) => { notes.push(e.text); titles.push((e as { title?: string }).title); return { value: { isSent: true, channel: 'x' } } as never; });
   on('ui.open', async (_$, e) => { opened.push(e.id); order.push('open'); return { value: { isPlaced: true } } as never; });
   on('ui.log', async (_$, e) => { screen.push(JSON.stringify(e)); return { value: undefined } as never; });
-  on('ui.invalidate', async () => ({ value: undefined }) as never);
+  on('ui.focus', { plugin: '*' }, async () => ({}));
+  on('ui.invalidate', async (_$, e, next) => { redraws.push(e.event); return next(e); });
   on('ui.render', async ($, e) => { const { Box } = $.ui.resolve(e); return <Box />; });
   /** A write from outside the plugin's own call: another chat's, or a person's. */
   const put = (path: string, data: string) => { const next = version(path) + 1; files.set(path, data); versions.set(path, next); };
   const entries = () => [...files].filter(([path]) => path.startsWith(LIST) && path.endsWith('.json')).map(([, text]) => JSON.parse(text) as Listed);
   const change = (over: (entry: Listed) => Partial<Listed>) => { const [one] = entries(); put(`${LIST}/${one!.id}.json`, JSON.stringify({ ...one, ...over(one!) })); };
-  return { order, runs, files, tools, notes, opened, prompts, sent, writes, screen, titles, entries, fault, put, change };
+  return { mtimes, redraws, order, runs, files, tools, notes, opened, prompts, sent, writes, screen, titles, entries, fault, put, change };
 }
 
 type Listed = { id: string; state: string; times: number; last: number; isSeen: boolean; agent?: string; moved?: boolean; pending?: unknown; written?: Record<string, unknown>; sides: Record<string, { path?: string; order: string; change: { old: string; new: string } }> };
@@ -106,6 +108,12 @@ function seen(tree: unknown): { text: string; buttons: string[]; keys: string[];
   walk(tree);
   return out;
 }
+/** A drawing once the engine's own move of its window is over. */
+async function settled(ui: { drawn: () => Promise<unknown> }): Promise<unknown> {
+  await ui.drawn();
+  await clock.advance(150);
+  return ui.drawn();
+}
 async function look($: Engine, component: 'AbovePrompt' | 'Pane' = 'AbovePrompt', surface = 'terminal') {
   const ui = await $.ui.mount(site(component, surface) as never), out = seen(await ui.drawn());
   await ui.unmount();
@@ -113,7 +121,7 @@ async function look($: Engine, component: 'AbovePrompt' | 'Pane' = 'AbovePrompt'
 }
 async function press($: Engine, key: string, component: 'AbovePrompt' | 'Pane' = 'AbovePrompt'): Promise<void> {
   const ui = await $.ui.mount(site(component, 'terminal') as never);
-  await ui.drawn();
+  await settled(ui);
   await $.ui.press({ plugin: 'fix-your-prompt-files', key });
   await ui.unmount();
 }
@@ -427,14 +435,14 @@ test('a press in a short list writes only once the whole change has been in its 
   const id = w.entries()[0]!.id;
   await press($, `fold/${id}`, 'Pane');
   // Where the button stands, and how many rows its change takes, are read off a window that shows everything.
-  const at = site('Pane', 'terminal'), whole = await $.ui.mount(at as never), rows = (await whole.drawn() as unknown as Drawn).children!;
+  const at = site('Pane', 'terminal'), whole = await $.ui.mount(at as never), rows = (await settled(whole) as unknown as Drawn).children!;
   const y = rows.findIndex((row) => seen(row).buttons.includes('write/ignored'));
   await whole.unmount();
   // Opening the list again forgets what was shown.
   await press($, 'list');
   const pressAt = async (offset: number): Promise<void> => {
     const ui = await $.ui.mount({ ...at, props: { ...at.props, scroll: { offset, bodyRows: 1 } } } as never);
-    await ui.drawn();
+    await settled(ui);
     await $.ui.press({ plugin: 'fix-your-prompt-files', key: `write/${id}/ignored` });
     await ui.unmount();
   };
@@ -443,6 +451,37 @@ test('a press in a short list writes only once the whole change has been in its 
   expect(w.writes).toEqual([]);
   for (let row = y + 1; row < rows.length && w.writes.length === 0; row += 1) await pressAt(row);
   expect([w.writes, w.files.get(REAL)]).toEqual([[REAL], FIXED]);
+  // Its undo has nothing left to show: the change was in the window before it was written.
+  const undo = await $.ui.mount({ ...at, props: { ...at.props, scroll: { offset: 0, bodyRows: 1 } } } as never);
+  await settled(undo);
+  await $.ui.press({ plugin: 'fix-your-prompt-files', key: `undo/${id}` });
+  await undo.unmount();
+  expect(w.files.get(REAL)).toBe(RULE_TEXT);
+});
+
+test('a list that got shorter under a scrolled window still answers the first press', async ($, on) => {
+  const { w, id } = await flagged($, on);
+  await press($, 'list');
+  // The engine tells the offset from before the list got shorter, and asks for no new drawing once it has moved the window.
+  const at = site('Pane', 'terminal'), ui = await $.ui.mount({ ...at, props: { ...at.props, scroll: { offset: 299, bodyRows: 40 } } } as never);
+  await settled(ui);
+  await $.ui.press({ plugin: 'fix-your-prompt-files', key: `fold/${id}` });
+  await settled(ui);
+  await $.ui.press({ plugin: 'fix-your-prompt-files', key: `write/${id}/ignored` });
+  await ui.unmount();
+  expect(w.files.get(REAL)).toBe(FIXED);
+});
+
+test('a window that Tab moved is read again before a press is judged', async ($, on) => {
+  const { w, id } = await flagged($, on);
+  await press($, 'list');
+  await press($, `fold/${id}`, 'Pane');
+  await clock.advance(150);
+  const before = w.redraws.length;
+  await $.ui.focus({ component: 'Pane', requestId: 'prompt-files', plugin: 'fix-your-prompt-files', element: `write/${id}/followed`, origin: { kind: 'person' } } as never);
+  expect(w.redraws.length).toBe(before);
+  await clock.advance(150);
+  expect(w.redraws.slice(before)).toEqual(['ui.render']);
 });
 
 test('the list shows its letters only while it has the keys', async ($, on) => {
@@ -507,6 +546,52 @@ describe('a press that fails half way', () => {
     expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain(`Itsoriginalissavedat${backup}`);
   });
 
+  test('a failed undo names what is saved as the text from before the undo', async ($, on) => {
+    const { w, id, backup } = await flagged($, on);
+    await press($, `write/${id}/ignored`);
+    w.fault.write = (path) => (path === REAL ? 'torn' : undefined);
+    await press($, `undo/${id}`);
+    expect(w.files.get(backup)).toBe(FIXED);
+    expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain(`Theundofailed(fix-your-prompt-files:$.fs.write:${REAL}failed:ENOSPC)andthefilecouldnotbeputback.Itstextfrombeforetheundoissavedat${backup}`);
+  });
+
+  test('an undo whose last save fails says the file was changed back', async ($, on) => {
+    const { w, id, entry, backup } = await flagged($, on);
+    await press($, `write/${id}/ignored`);
+    w.fault.write = (path, data) => (path === entry && data.includes('"open"') ? 'deny' : undefined);
+    await press($, `undo/${id}`);
+    expect(w.files.get(REAL)).toBe(RULE_TEXT);
+    expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain(`ThefileWASchangedback,butthelistcouldnotbesaved(fix-your-prompt-files:$.fs.write:${entry}failed:EACCES).Itstextfrombeforetheundoissavedat${backup}`);
+  });
+
+  test('a press does not take another chat\'s write for the one it settled, though both began at one moment', async ($, on) => {
+    const { w, id, entry, backup } = await flagged($, on);
+    const pending = { what: 'write', written: WRITTEN, at: AT, when: 1 }, other = { ...pending, written: { ...WRITTEN, new: 'a text file.' } };
+    w.put(backup, RULE_TEXT);
+    w.change(() => ({ pending }));
+    w.fault.write = (path) => (path === entry ? 'deny' : undefined);
+    w.fault.before = (path) => {
+      if (path !== backup) return;
+      w.fault.before = w.fault.write = undefined;
+      w.change(() => ({ pending: other }));
+    };
+    await press($, `write/${id}/ignored`);
+    expect([w.fault.before, w.writes, w.files.get(REAL), w.entries()[0]!.pending]).toEqual([undefined, [], RULE_TEXT, other]);
+  });
+
+  test('an undo does not take another chat\'s write for the one drawn, though both landed at one moment', async ($, on) => {
+    const { w, id, backup } = await flagged($, on);
+    await press($, `write/${id}/ignored`);
+    const mine = w.entries()[0]!.written!, other = { ...mine, new: 'a text file.' };
+    w.fault.before = (path) => {
+      if (path !== backup) return;
+      w.fault.before = undefined;
+      w.change(() => ({ written: other }));
+    };
+    await press($, `undo/${id}`);
+    expect([w.fault.before, w.writes, w.files.get(REAL), w.entries()[0]!.written, w.entries()[0]!.pending]).toEqual([undefined, [REAL], FIXED, other, undefined]);
+  });
+
   test('touches nothing when the original cannot be saved first', async ($, on) => {
     const { w, id, backup } = await flagged($, on);
     w.fault.write = (path) => (path === backup ? 'deny' : undefined);
@@ -526,15 +611,17 @@ describe('a press that fails half way', () => {
     expect([w.files.get(REAL), w.entries()[0]!.state]).toEqual([RULE_TEXT, 'open']);
   });
 
-  for (const [what, found, file, state] of [
-    ['cut short is put back', RULE_TEXT.slice(0, 20), RULE_TEXT, 'open'],
-    ['done is marked, with its undo', FIXED, FIXED, 'fixed'],
-    ['never begun is dropped', RULE_TEXT, RULE_TEXT, 'open'],
+  for (const [what, found, file, state, mtime] of [
+    ['cut short is put back', RULE_TEXT.slice(0, 20), RULE_TEXT, 'open', 10_001],
+    ['done is marked, with its undo', FIXED, FIXED, 'fixed', 1],
+    ['never begun is dropped', RULE_TEXT, RULE_TEXT, 'open', 1],
+    ['whose file a later edit shortened is left as edited', RULE_TEXT.slice(0, 20), RULE_TEXT.slice(0, 20), 'open', 10_002],
   ] as const) {
     test(`left by a dead chat, a write ${what} at the next look`, async ($, on) => {
       const { w, backup } = await flagged($, on);
       w.put(backup, RULE_TEXT);
       w.put(REAL, found);
+      w.mtimes.set(REAL, mtime);
       w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } }));
       await start($);
       const [one] = w.entries();

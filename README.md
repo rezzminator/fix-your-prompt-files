@@ -41,7 +41,7 @@ Click a button, or press `ctrl+x` and then its letter, straight from the prompt:
 
 | Key | On the notice |
 |---|---|
-| `f` | Yes: change the ignored file. In a short terminal the first press shows the change, the second writes it. |
+| `f` | Yes: change the ignored file. In a short terminal the first press shows the change, the second writes it, or opens the list on it where the change is longer than the notice. |
 | `n` | No: change the followed file, the same way |
 | `q` | Dismiss, go back from one shown change, or clear a quiet line |
 | `u` | Undo a change just written |
@@ -49,7 +49,7 @@ Click a button, or press `ctrl+x` and then its letter, straight from the prompt:
 
 Your own key binding on `ctrl+x` and one of these letters wins: then `ctrl+x` `tab` puts the keys on the notice, where the letter alone presses, and `esc` goes back to the prompt.
 
-In the list, click an entry to open it. By keyboard, the list must hold the keys: `ctrl+x` `l` with an empty prompt gives them to it, `tab` and `enter` open an entry, and its buttons then show the letters that press them. A button whose change is not all on screen yet reads `shows it all first`: the press scrolls on, and writes or hands over only once the whole change has been in the window. `esc` closes the list.
+In the list, click an entry to open it. By keyboard, the list must hold the keys: `ctrl+x` `l` with an empty prompt gives them to it, `tab` and `enter` open an entry, and its buttons then show the letters that press them. A button whose change is not all on screen yet reads `shows it all first`: the press scrolls on, and writes or hands over only once the whole change has been in the window. Undoing a change written in this chat needs no second showing: the first press undoes it. `esc` closes the list.
 
 `/prompt-files` opens the list of everything your chats have met on this machine. An entry closes by itself once a quoted text is gone from its file, and a fix opens again if the old words come back. The list says how many entries it could not read.
 
@@ -69,7 +69,7 @@ A blank value counts as unset; any other value is logged and the default applies
 - It writes only where the quoted old words stand exactly once in the file, and only to a `.md`, `.mdc`, `.markdown` or `.txt` file. Otherwise it says why it cannot, and the button hands the change to Claude instead.
 - A file Claude named by its path is that file or none: no other file is written in its place.
 - A press writes exactly what you saw. If the entry or the file changed since, nothing is written and it asks you to press again.
-- Before the file is touched, its bytes are saved beside the list entry (`{id}.backup`). A write that fails puts them back; if that fails too, the message names the saved file. A chat that dies half way leaves it for the next one to settle.
+- Before the file is touched, its bytes are saved beside the list entry (`{id}.backup`). A write that fails puts them back, unless the file was edited since; if that fails too, or the file is left as it is, the message names the saved file. A chat that dies half way leaves it for the next one to settle. One limit: a file cut to exactly the first part of a write, within 10 seconds of that write beginning, cannot be told from the write itself cut short, and gets the old bytes back even if you did the cutting; a file changed later than that is left as it is.
 - A handed change sends one prompt to this chat, and only by your press: the prompt that was wrong, its old and new words, and the finding. It asks Claude to find the file the words came from and change it by your project's own rules, or to say in one line that no file exists. A prompt the chat refuses, or ends before taking, opens the entry again with the reason. The plugin does not check what Claude did; if the conflict turns up again, the entry is open again.
 - A symbolic link stays a link: the file it leads to is changed.
 - Undo puts the old words back and keeps every later edit elsewhere in the file. If the text right around the change has moved on, it refuses.

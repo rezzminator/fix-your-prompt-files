@@ -12,14 +12,19 @@ import { backupPath, entryChange, entryRead, isMissing, message, type Files } fr
 export const READ_CAP = 2 * 1024 * 1024;
 /** A pending record this young may be another chat's write under way. */
 export const SETTLE_AFTER_MS = 60_000;
+/**
+ * A file changed this long after a write began is someone's edit. Within it, one that cut the file to the first part of that
+ * write reads as the write cut short, and is restored over: the bytes and the time cannot tell them apart.
+ */
+const WRITE_MOST_MS = 10_000;
 const CHANGED = 'It changed since it was drawn: look at it as it stands now, then press again.';
 
 export type Report = (level: 'info' | 'warning' | 'error', event: string, text: string, error?: unknown) => void;
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 const isSame = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
-/** What a write cut short leaves. */
-const isCutShort = (part: Uint8Array, whole: Uint8Array): boolean => part.length < whole.length && part.every((byte, i) => byte === whole[i]);
+/** What a write begun at `when` leaves when it is cut short; a later edit that only shortened the file holds the same bytes, but not that time. */
+const isCutShort = (part: Uint8Array, whole: Uint8Array, mtimeMs: number | undefined, when: number): boolean => part.length < whole.length && part.every((byte, i) => byte === whole[i]) && (mtimeMs === undefined || mtimeMs <= when + WRITE_MOST_MS);
 
 /** The text that gives back these very bytes, a byte order mark included; undefined for bytes that are not UTF-8. */
 function textOf(bytes: Uint8Array): string | undefined {
@@ -64,7 +69,10 @@ function cleared(entry: PromptEntry): PromptEntry {
   return rest;
 }
 
-const isOf = (entry: PromptEntry | undefined, pending: PromptPending): boolean => entry?.pending?.when === pending.when && entry.pending.what === pending.what;
+/** Two chats can write at one moment: a written change is told by all it holds, never by its time alone. */
+const writtenKey = ({ side, real, old, new: next, before, after, at, line, when }: PromptWritten): string => JSON.stringify([side, real, old, next, before, after, at, line, when]);
+const pendingKey = ({ what, when, at, written }: PromptPending): string => JSON.stringify([what, when, at, writtenKey(written)]);
+const isOf = (entry: PromptEntry | undefined, pending: PromptPending): boolean => entry?.pending !== undefined && pendingKey(entry.pending) === pendingKey(pending);
 
 /** Saves what became of a pending record; the entry as it stands for this chat, saved or not. */
 async function close(files: Files, dir: string, entry: PromptEntry, pending: PromptPending, isLanded: boolean): Promise<{ entry: PromptEntry; error?: unknown }> {
@@ -78,11 +86,11 @@ async function close(files: Files, dir: string, entry: PromptEntry, pending: Pro
 }
 
 /** The bytes from before, put back over a failed write; an edit that is not that write's own is left alone. */
-async function restore(files: Files, real: string, original: Uint8Array, intended: Uint8Array): Promise<'restored' | 'left' | 'failed'> {
+async function restore(files: Files, real: string, original: Uint8Array, intended: Uint8Array, when: number): Promise<'restored' | 'left' | 'failed'> {
   try {
-    const { version } = await files.stat(real), now = await files.readBytes(real);
+    const { version, mtimeMs } = await files.stat(real), now = await files.readBytes(real);
     if (isSame(now, original)) return 'restored';
-    if (!isSame(now, intended) && !isCutShort(now, intended)) return 'left';
+    if (!isSame(now, intended) && !isCutShort(now, intended, mtimeMs, when)) return 'left';
     if (version === undefined || !(await files.writeIf(real, original, version))) return 'left';
     return isSame(await files.readBytes(real), original) ? 'restored' : 'failed';
   } catch {
@@ -92,14 +100,15 @@ async function restore(files: Files, real: string, original: Uint8Array, intende
 
 /**
  * Settles a pending record by what the file holds: the intended bytes land it, the bytes from before drop it, a part of
- * the intended ones is put back. `isSaved` false: the list could not take the outcome, `entry` still says it.
+ * the intended ones is put back, any other edit closes the record with a warning. `isSaved` false: the list could not take the
+ * outcome, `entry` still says it.
  */
 export async function entrySettle(files: Files, dir: string, entry: PromptEntry, now: number, report: Report): Promise<{ entry: PromptEntry; isSaved: boolean }> {
   const pending = entry.pending!, { written } = pending, backup = backupPath(dir, entry.id), stays = { entry, isSaved: true };
-  let original: Uint8Array, current: Uint8Array;
-  try { original = await files.readBytes(backup); current = await files.readBytes(written.real); }
+  let original: Uint8Array, current: Uint8Array, mtimeMs: number | undefined;
+  try { original = await files.readBytes(backup); ({ mtimeMs } = await files.stat(written.real)); current = await files.readBytes(written.real); }
   catch (error) {
-    report('error', 'pending-unsettled', `a change to ${written.real} was left half done and cannot be checked; its original is saved at ${backup}`, error);
+    report('error', 'pending-unsettled', `a change to ${written.real} was left half done and cannot be checked; its earlier bytes are saved at ${backup}`, error);
     return stays;
   }
   const before = textOf(original), [from, to] = pending.what === 'write' ? [written.old, written.new] : [written.new, written.old];
@@ -113,9 +122,9 @@ export async function entrySettle(files: Files, dir: string, entry: PromptEntry,
   if (isSame(current, intended)) return done(true);
   if (now - pending.when < SETTLE_AFTER_MS) return stays;
   if (isSame(current, original)) return done(false);
-  if (isCutShort(current, intended)) {
-    if ((await restore(files, written.real, original, intended)) === 'restored') return done(false);
-    report('error', 'restore-failed', `${written.real} may be cut short and could not be put back; its original is saved at ${backup}`);
+  if (isCutShort(current, intended, mtimeMs, pending.when)) {
+    if ((await restore(files, written.real, original, intended, pending.when)) === 'restored') return done(false);
+    report('error', 'restore-failed', `${written.real} may be cut short and could not be put back; its earlier bytes are saved at ${backup}`);
     return stays;
   }
   const state = writtenState(textOf(current) ?? '', written);
@@ -185,7 +194,9 @@ export async function pressHand(files: Files, dir: string, ask: PressAsk & { wha
 
 /** One press on a write or an undo button. */
 export async function pressApply(files: Files, dir: string, ask: PressAsk, report: Report): Promise<PressAnswer> {
-  const isWrite = ask.what === 'write', verb = isWrite ? 'Not written' : 'Not undone';
+  const isWrite = ask.what === 'write', verb = isWrite ? 'Not written' : 'Not undone', noun = isWrite ? 'write' : 'undo';
+  // What an undo saves first is the changed text, never the original.
+  const saved = `Its ${isWrite ? 'original' : 'text from before the undo'} is saved at ${backupPath(dir, ask.id)}`;
   let entry = (await entryRead(files, dir, ask.id)).entry;
   if (entry === undefined) return { said: isWrite ? 'Not written: this entry is closed already.' : 'Nothing to undo.' };
   const no = (why: string): PressAnswer => ({ said: `${verb}: ${why}.`, ...(entry === undefined ? {} : { entry }) });
@@ -215,7 +226,7 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
       const base = held !== undefined && isOf(disk, held.pending) ? held.entry : disk;
       const side = ask.what === 'write' ? base?.sides[ask.side] : undefined;
       isClaimed = base !== undefined && base.pending === undefined && base.state === (isWrite ? 'open' : 'fixed')
-        && (ask.what === 'write' ? side !== undefined && !sideDiffers(ask.drawn, side) : base.written?.when === plan.written.when);
+        && (ask.what === 'write' ? side !== undefined && !sideDiffers(ask.drawn, side) : base.written !== undefined && writtenKey(base.written) === writtenKey(plan.written));
       return isClaimed ? { ...base!, pending } : undefined;
     });
     if (!isClaimed) return { said: CHANGED, ...(stands === undefined ? {} : { entry: stands }) };
@@ -232,12 +243,12 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
     if (!isSame(await files.readBytes(plan.real), intended)) throw new Error('it does not read back as written');
   } catch (error) {
     report('error', 'write-failed', `writing ${plan.real} failed`, error);
-    const how = await restore(files, plan.real, original, intended);
+    const how = await restore(files, plan.real, original, intended, pending.when);
     if (how === 'restored') {
       entry = (await close(files, dir, entry, pending, false)).entry;
-      return no(`the write failed (${message(error)}) and the file is as it was`);
+      return no(`the ${noun} failed (${message(error)}) and the file is as it was`);
     }
-    return { said: `The write failed (${message(error)}) and ${how === 'left' ? 'the file has changed since, so it was left alone' : 'the file could not be put back'}. Its original is saved at ${backup}`, entry };
+    return { said: `The ${noun} failed (${message(error)}) and ${how === 'left' ? 'the file has changed since, so it was left alone' : 'the file could not be put back'}. ${saved}`, entry };
   }
 
   const out = await close(files, dir, entry, pending, true);
@@ -245,7 +256,7 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
   const changed = { path, before: isWrite ? plan.written.old : plan.written.new, after: isWrite ? plan.written.new : plan.written.old };
   if (out.error !== undefined) {
     report('error', 'mark-failed', `${plan.real} was changed but the list could not be saved`, out.error);
-    return { said: `The file WAS changed, but the list could not be saved (${message(out.error)}). Undo still works; the original is at ${backup}`, entry: out.entry, changed };
+    return { said: `The file WAS changed${isWrite ? '' : ' back'}, but the list could not be saved (${message(out.error)}). ${isWrite ? 'Undo still works. ' : ''}${saved}`, entry: out.entry, changed };
   }
   return { ...(isWrite ? {} : { said: 'Undone: the file reads as it did before.' }), entry: out.entry, changed };
 }

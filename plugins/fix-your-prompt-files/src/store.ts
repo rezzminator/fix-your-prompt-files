@@ -6,7 +6,7 @@ import { entryParse } from './entries';
 
 /** The file system as these modules use it; the hooks module hands in the engine's. */
 export type Files = {
-  stat: (path: string, options?: { resolve: true }) => Promise<{ kind: string; size: number; version?: number; realPath?: string }>;
+  stat: (path: string, options?: { resolve: true }) => Promise<{ kind: string; size: number; mtimeMs?: number; version?: number; realPath?: string }>;
   list: (dir: string) => Promise<readonly { name: string; kind: string }[]>;
   read: (path: string) => Promise<string>;
   readBytes: (path: string) => Promise<Uint8Array>;

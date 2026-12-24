@@ -8,12 +8,18 @@ Every release of fix-your-prompt-files. Versions follow [semantic versioning](ht
 
 - A button's letter is now `f` Yes, `n` No, `u` undo, `l` list and `q` dismiss, back or clear, since Claude Code takes other `ctrl+x` letters itself. The copy button is gone.
 - Where the plugin cannot write a change, because the prompt has no file, its words are not found exactly once, or the file cannot be safely written, the button hands it to Claude in the same chat and closes the entry; nothing is copied to the clipboard. A refused handover reopens the entry with its reason.
-- In the list, a button that writes, undoes or hands over first scrolls until its whole change has been in the window; the press after that acts.
+- In the list, a button that writes, undoes or hands over first scrolls until its whole change has been in the window; the press after that acts. Undoing a change written in this chat needs no scroll.
 
 ### Fixed
 
 - Every button in the notice and in the list does what it says, by click and by key. `ctrl+x` and a button's letter presses it straight from the prompt (unless your own key binding takes that pair), and the list draws letters only while it holds the keys.
 - `ctrl+x` `l` from the prompt opens the list in a terminal narrower than 144 columns too.
+- In the list, a button answers at once after the list got shorter under a scrolled window, or after `tab` moved the window; before, it could stay at `shows it all first` until the list was closed.
+- `u` in the list undoes a change written in this chat at the first press, wherever the list is scrolled.
+- In a short terminal `n` on the notice shows the change to the followed file, as `f` does for the ignored one, and the letter of a change too long for the notice opens the list on it.
+- A press no longer takes another chat's write to the same entry for its own when both began at the same moment.
+- An undo that fails and cannot put the file back, or that changes the file but cannot save the list, names the saved file as the text from before the undo.
+- Putting a cut-short write back no longer undoes a later edit that shortened the file, if that edit came more than 10 seconds after the write began. An earlier one that leaves exactly the first part of the write cannot be told from it, and is still put back over.
 - In a short terminal (102 columns by 50 rows, say), `f` or `n` in the list no longer writes a change that is off screen.
 
 ## [0.1.1] — 2026-12-24

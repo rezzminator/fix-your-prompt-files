@@ -7,7 +7,7 @@ import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '
 import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
-import { checkKey, fixLabel, KEYS, letterPress, noticeOf } from '../src/notice';
+import { checkKey, fixLabel, KEYS, letterPress, noticeKeys, noticeOf, undoPress } from '../src/notice';
 import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
 import { entryChange, entryRead, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
@@ -28,6 +28,8 @@ const QUIET_MOST = 3;
 const FALLBACK_COLUMNS = 100;
 /** Under this many rows for the band the terminal is too short for an inline list. */
 const SHORT_ROWS = 18;
+/** The engine has laid new rows out, and moved the window over them, well before this. */
+const SETTLE_MS = 150;
 
 const ENTRIES = atom({ plugin: 'fix-your-prompt-files', key: 'entries' } as const, [] as PromptEntry[]);
 const SHOWN = atom({ plugin: 'fix-your-prompt-files', key: 'shown' } as const, [] as string[]);
@@ -66,6 +68,12 @@ type State = {
   owed: string[];
   /** The rows of each listed change that a window of the list has shown, since it was last opened. */
   seen: Map<string, Set<number>>;
+  /** The undo presses of the changes this chat wrote: each was on screen, all of it, before it was written. */
+  wrote: Set<string>;
+  /** The rows the list last drew, told apart by what places them: the engine's window is known only over these. */
+  drawn: string;
+  /** Until when the engine may still be moving that window: a time, so a redraw that never comes leaves nothing waiting. */
+  movingUntil: number;
   /** The list's reads and writes, one after another. */
   work: Promise<unknown>;
   logWork: Promise<void>;
@@ -287,6 +295,7 @@ async function changePress(st: State, $: EngineInterface, press: Press & { does:
   const ask: PressAsk = press.does === 'write' ? { ...of, what: 'write', side: press.side } : { ...of, what: 'undo' };
   const out = await pressApply(filesOf($), st.listDir, ask, reportTo(st, $, 'changePress'));
   if (out.entry !== undefined) {
+    if (out.changed !== undefined && press.does === 'write') st.wrote.add(JSON.stringify(undoPress(out.entry)));
     await entryShow($, out.entry);
     await checksRefresh(st, $, out.entry);
   }
@@ -361,6 +370,7 @@ async function handBack(st: State, $: EngineInterface, entry: PromptEntry, why: 
 async function paneOpen(st: State, $: EngineInterface, id: string | null, isFocused: boolean): Promise<void> {
   st.isListed = true;
   st.seen.clear();
+  st.drawn = '';
   // Opened before anything is awaited: a key's hook has answered by the time the list is read, and an open after that counts
   // as unasked, which a narrow terminal leaves undrawn. A short terminal leaves an inline pane a few rows: there the list
   // takes the whole window until Escape.
@@ -373,11 +383,19 @@ async function paneOpen(st: State, $: EngineInterface, id: string | null, isFocu
   await Promise.all([opened, filled()]);
 }
 
-/** Brings a row of the list to the top of its window: what a button that waits does instead of writing. */
+/** Brings a row of the list to the top of its window: what a button that waits does instead of writing. A window that stood
+ * there already moves nothing and draws nothing, so the list is drawn again whatever came of it. */
 function listScroll(st: State, $: EngineInterface, row: number): Promise<unknown> {
   return $.ui.scroll({ to: { key: `p${row}` }, in: PANE, block: 'start' }).then(
     (out) => { if (out.deny !== undefined) fault(st, $, 'info', 'scroll-refused', 'listScroll', out.deny, 'the list was not scrolled to the rest of a change'); },
-    (error: unknown) => fault(st, $, 'warning', 'scroll-failed', 'listScroll', error, 'the list could not be scrolled to the rest of a change'));
+    (error: unknown) => fault(st, $, 'warning', 'scroll-failed', 'listScroll', error, 'the list could not be scrolled to the rest of a change')).then(() => $.ui.invalidate('ui.render'));
+}
+
+/** The engine moves the list's window by itself, over rows that changed or to the button Tab went to, and asks for no drawing
+ * after: this asks for one once the window stands. */
+function windowSettle(st: State, $: EngineInterface, now: number): void {
+  st.movingUntil = now + SETTLE_MS;
+  $.clock.after(SETTLE_MS, () => $.ui.invalidate('ui.render'));
 }
 
 /** Runs a press, clicked or keyed; one that fails says so where it was made. */
@@ -438,7 +456,7 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
 export const register: Register = (on, options) => {
-  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: new Map(), isListed: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
+  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: new Map(), isListed: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
     try {
@@ -548,8 +566,8 @@ export const register: Register = (on, options) => {
     const pass = () => { st.keys = new Map(); return next(e); };
     if (e.props.hasSurvey) return pass();
     st.bandRows = e.props.maxRows;
-    const drawn = (rows: readonly Row[]) => {
-      st.keys = new Map(e.props.isCollapsed ? [] : rows.flatMap((row) => row.filter(isPress)).flatMap((part) => (part.hotkey === undefined ? [] : [[part.hotkey, part.press]])));
+    const drawn = (rows: readonly Row[], side?: 'followed' | 'ignored') => {
+      st.keys = e.props.isCollapsed ? new Map() : noticeKeys(rows, side);
       return rowsDrawn(st, $, ui, rows, true);
     };
     const entries = await read($, ENTRIES), shown = (await read($, SHOWN)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
@@ -559,8 +577,9 @@ export const register: Register = (on, options) => {
       return quiet.length === 0 ? pass() : <Box flexDirection="column">{drawn(quiet.slice(0, Math.max(1, e.props.maxRows)))}</Box>;
     }
     const said = (await read($, SAID))[entry.id], turned = await read($, TURNED);
-    const notice = noticeOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: shown.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(turned?.id === entry.id && turned.side !== 'wording' ? { turned: turned.side } : {}) });
-    return <Box flexDirection="column">{drawn(notice)}</Box>;
+    const side = turned?.id === entry.id && turned.side !== 'wording' ? turned.side : undefined;
+    const notice = noticeOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: shown.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(side === undefined ? {} : { turned: side }) });
+    return <Box flexDirection="column">{drawn(notice, side)}</Box>;
   }).catch(($, e, next) => {
     st.keys = new Map();
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing above the prompt failed');
@@ -569,8 +588,11 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e), { Box } = ui;
-    const listed = listParts({ entries: await read($, ENTRIES), open: await read($, OPEN), checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now: await $.clock.now(), pathOf: pathOf(st), unread: await read($, UNREAD), isFocused: e.props.isFocused, hasNotice: (await read($, SHOWN)).length > 0 });
-    const parts = seenParts(listed, st.seen, e.props.scroll, e.props.bodyColumns);
+    const now = await $.clock.now(), open = await read($, OPEN), listed = listParts({ entries: await read($, ENTRIES), open, checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now, pathOf: pathOf(st), unread: await read($, UNREAD), isFocused: e.props.isFocused, hasNotice: (await read($, SHOWN)).length > 0 });
+    const drawn = JSON.stringify([open, listed.length, e.props.bodyColumns, e.props.scroll.bodyRows]);
+    if (drawn !== st.drawn) windowSettle(st, $, now);
+    st.drawn = drawn;
+    const parts = seenParts(listed, st.seen, { ...e.props.scroll, isMoving: now < st.movingUntil }, e.props.bodyColumns, st.wrote);
     return (
       <Box flexDirection="column">
         {parts.map((part, i) => <Box key={`p${i}`}>{rowsDrawn(st, $, ui, [part.row], e.props.isFocused)}</Box>)}
@@ -580,6 +602,13 @@ export const register: Register = (on, options) => {
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing the list failed');
     return next(e);
   });
+
+  // Tab to a button outside the window moves the window.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const out = await next(e);
+    windowSettle(st, $, await $.clock.now());
+    return out;
+  }).catch((_$, e, next) => next(e));
 
   // `ctrl+x` and a button's letter presses it from the prompt, whatever is typed there, and from any plugin's row above it.
   // A pane with the keys presses its own buttons by their letters.

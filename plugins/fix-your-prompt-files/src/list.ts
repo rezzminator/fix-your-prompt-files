@@ -70,19 +70,24 @@ const HELD = 'shows it all first';
 
 /**
  * The list's rows as one window on them lets their buttons act: a button that writes or hands over does so only once every row of its
- * change has been in a window, kept in `seen` for each change and width; until then its press scrolls on.
+ * change has been in a window, kept in `seen` for each change and width; until then its press scrolls on. The undo of a change
+ * in `wrote`, by its press, needs no showing: the change was shown before it was written.
+ *
+ * The engine tells where the window stood over the rows drawn before: one past the end of these stands at their end, and while
+ * the engine may still move it (`isMoving`) nothing counts as shown.
  */
-export function seenParts(parts: readonly ListPart[], seen: Map<string, Set<number>>, window: { offset: number; bodyRows: number }, columns: number): ListPart[] {
+export function seenParts(parts: readonly ListPart[], seen: Map<string, Set<number>>, window: { offset: number; bodyRows: number; isMoving?: boolean }, columns: number, wrote: ReadonlySet<string> = new Set()): ListPart[] {
+  const last = Math.max(0, parts.length - window.bodyRows), top = Math.min(window.offset, last);
   return parts.map((part, y) => ({ ...part, row: part.row.flatMap((each): Row[number][] => {
-    if (!isPress(each) || (each.above === undefined && each.below === undefined)) return [each];
+    if (!isPress(each) || (each.above === undefined && each.below === undefined) || wrote.has(JSON.stringify(each.press))) return [each];
     const first = y - (each.above ?? 0), rows = Array.from({ length: (each.above ?? 0) + 1 + (each.below ?? 0) }, (_, at) => at);
     const key = JSON.stringify([each.press, columns]), shown = seen.get(key) ?? new Set<number>();
     seen.set(key, shown);
-    for (const at of rows) if (first + at >= window.offset && first + at < window.offset + window.bodyRows) shown.add(at);
+    if (window.isMoving !== true) for (const at of rows) if (first + at >= top && first + at < top + window.bodyRows) shown.add(at);
     const next = rows.find((at) => !shown.has(at));
     if (next === undefined) return [each];
-    const held = { ...each, unseen: first + next };
-    return rowWidth([...part.row, { text: `  ${HELD}` }]) <= columns ? [held, { text: `  ${HELD}`, isDim: true }] : [held];
+    const held = { ...each, unseen: Math.min(first + next, last) };
+    return window.isMoving !== true && rowWidth([...part.row, { text: `  ${HELD}` }]) <= columns ? [held, { text: `  ${HELD}`, isDim: true }] : [held];
   }) }));
 }
 

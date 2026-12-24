@@ -20,7 +20,7 @@ export type PressPart = {
   spans: Span[]; press: Press; hotkey?: string; isGrounded?: boolean;
   /** The rows above and below the button that hold the change it writes or hands over: a scrolling list shows them all before it does. */
   above?: number; below?: number;
-  /** The first of them not yet shown, as a row of the drawing: a press scrolls there and writes nothing. */
+  /** The row of the drawing that brings the first of them not yet shown into the window: a press scrolls there and writes nothing. */
   unseen?: number;
 };
 /** One row of a drawing: runs of text and buttons, left to right. */
