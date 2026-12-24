@@ -21,6 +21,9 @@ Every release of fix-your-prompt-files. Versions follow [semantic versioning](ht
 - An undo that fails and cannot put the file back, or that changes the file but cannot save the list, names the saved file as the text from before the undo.
 - Putting a cut-short write back no longer undoes a later edit that shortened the file, if that edit came more than 10 seconds after the write began. An earlier one that leaves exactly the first part of the write cannot be told from it, and is still put back over.
 - In a short terminal (102 columns by 50 rows, say), `f` or `n` in the list no longer writes a change that is off screen.
+- A press that cannot claim its entry, and so writes nothing, leaves the bytes saved by an earlier press as they were.
+- A list save that fails after a write was given up is reported, and when the file had changed the press says to press again in a minute.
+- A press on an entry whose saved bytes cannot be read names the file and what to do, instead of saying `try again in a minute` for good.
 
 ## [0.1.1] — 2026-12-24
 

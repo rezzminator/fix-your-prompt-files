@@ -2,7 +2,7 @@ import type { PromptCheck, PromptEntry, PromptPending, PromptSide, PromptSideNam
 import { changeApplied, changePlace, changeUndone, changeWritten, isPromptFile, writtenState, type PromptPlace } from './change';
 import { holdsQuote } from './entries';
 import type { Drawn } from './node';
-import { backupPath, entryChange, entryRead, isMissing, message, type Files } from './store';
+import { backupPath, entryChange, entryRead, isMissing, isPassing, message, type Files } from './store';
 
 // What a press does to a prompt file, in this order: the file's bytes from before and a pending record are saved, the
 // file is written and read back, the entry is marked. A write that fails puts the bytes back; a chat that dies on the way
@@ -98,12 +98,20 @@ async function restore(files: Files, real: string, original: Uint8Array, intende
   }
 }
 
+/** What to tell a person whose press waits on saved bytes that will not read by themselves; undefined when waiting helps. */
+const backupStuck = (error: unknown, backup: string, real: string): string | undefined =>
+  isMissing(error) || isPassing(error) ? undefined : `an earlier write to it was left half done, and its saved bytes at ${backup} cannot be read. Make that file readable, or check ${real} yourself and delete ${backup}, then press again`;
+
+/** The same for the prompt file the write went to. */
+const fileStuck = (error: unknown, real: string): string | undefined =>
+  isMissing(error) || isPassing(error) ? undefined : `an earlier write to it was left half done, and ${real} cannot be read (${message(error)}). Make that file readable, then press again`;
+
 /**
  * Settles a pending record by what the file holds: the intended bytes land it, the bytes from before drop it, a part of
  * the intended ones is put back, any other edit closes the record with a warning. `isSaved` false: the list could not take the
  * outcome, `entry` still says it.
  */
-export async function entrySettle(files: Files, dir: string, entry: PromptEntry, now: number, report: Report): Promise<{ entry: PromptEntry; isSaved: boolean; isLanded?: boolean }> {
+export async function entrySettle(files: Files, dir: string, entry: PromptEntry, now: number, report: Report): Promise<{ entry: PromptEntry; isSaved: boolean; isLanded?: boolean; why?: string }> {
   const pending = entry.pending!, { written } = pending, backup = backupPath(dir, entry.id), stays = { entry, isSaved: true };
   const unchecked = `a change to ${written.real} was left half done and cannot be checked`;
   let original: Uint8Array | undefined, lost: unknown, current: Uint8Array | undefined, mtimeMs: number | undefined;
@@ -112,7 +120,7 @@ export async function entrySettle(files: Files, dir: string, entry: PromptEntry,
     // Bytes that are gone never come back; a read that failed may work at the next look.
     if (!isMissing(error)) {
       report('error', 'pending-unsettled', `${unchecked}; its earlier bytes at ${backup} cannot be read`, error);
-      return stays;
+      return { ...stays, why: backupStuck(error, backup, written.real) };
     }
     lost = error;
   }
@@ -121,7 +129,7 @@ export async function entrySettle(files: Files, dir: string, entry: PromptEntry,
     // A file that is gone leaves nothing to settle; one that failed to read may read at the next look.
     if (!isMissing(error) || now - pending.when < SETTLE_AFTER_MS) {
       report('error', 'pending-unsettled', `${unchecked}${original === undefined ? '' : `; its earlier bytes are saved at ${backup}`}`, error);
-      return stays;
+      return { ...stays, why: fileStuck(error, written.real) };
     }
     report('error', 'pending-gone', `${unchecked}: the file is gone, so the record is dropped${original === undefined ? '' : `; its earlier bytes are saved at ${backup}`}`, error);
     current = undefined;
@@ -202,7 +210,15 @@ async function undoPlan(files: Files, entry: PromptEntry, ask: PressAsk): Promis
 export async function pressHand(files: Files, dir: string, ask: PressAsk & { what: 'write' }): Promise<{ entry?: PromptEntry; why: string } | { entry?: PromptEntry; said: string }> {
   const { entry } = await entryRead(files, dir, ask.id), side = entry?.sides[ask.side];
   if (entry?.state !== 'open' || side === undefined) return { said: 'Not handed over: this entry is closed already.', ...(entry === undefined ? {} : { entry }) };
-  if (entry.pending !== undefined) return { said: 'Not handed over: an earlier write to it is not settled yet; try again in a minute.', entry };
+  if (entry.pending !== undefined) {
+    const backup = backupPath(dir, ask.id), { real } = entry.pending.written;
+    // The sweep reports the reads' errors; here they only pick the words.
+    const why = await files.readBytes(backup).then(
+      () => files.readBytes(real).then(() => undefined, (error: unknown) => fileStuck(error, real)),
+      (error: unknown) => backupStuck(error, backup, real),
+    );
+    return { said: `Not handed over: ${why ?? 'an earlier write to it is not settled yet; try again in a minute'}.`, entry };
+  }
   const check = await changeCheck(files, side, ask.shown);
   if (check.isReady) return { said: 'Not handed over: the file can be written now. Press again to fix it.', entry };
   let isTaken = false;
@@ -225,7 +241,7 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
   if (entry.pending !== undefined) {
     const pending = entry.pending, settled = await entrySettle(files, dir, entry, ask.now, report);
     entry = settled.entry;
-    if (entry.pending !== undefined) return no('an earlier write to it is not settled yet; try again in a minute');
+    if (entry.pending !== undefined) return no(settled.why ?? 'an earlier write to it is not settled yet; try again in a minute');
     // The record still on the list needs its backup: it is closed there before this press saves over that file.
     if (!settled.isSaved) {
       const closed = settled.isLanded === true ? landed : cleared;
@@ -244,15 +260,34 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
     const side = now.sides[ask.side];
     return side !== undefined && !sideDiffers(ask.drawn, side);
   };
+  let earlier: Uint8Array | undefined;
+  /** A press that claimed nothing gives back the bytes it saved over, unless a record on the list or a later save needs the file. */
+  const putBack = async (): Promise<void> => {
+    if (earlier === undefined) return;
+    try {
+      if ((await entryRead(files, dir, ask.id)).entry?.pending !== undefined) return;
+      const { version } = await files.stat(backup);
+      if (version !== undefined && isSame(await files.readBytes(backup), original)) await files.writeIf(backup, earlier, version);
+    } catch (error) {
+      report('warning', 'backup-not-restored', `the bytes saved before at ${backup} could not be put back`, error);
+    }
+  };
   try {
     // The version first, then the list: a backup another chat saves from here on makes this write miss, and a record it
     // claimed before is seen on the list.
     const version = await files.stat(backup).then((at) => at.version, (error: unknown) => { if (isMissing(error)) return 0; throw error; });
     const disk = (await entryRead(files, dir, ask.id)).entry;
     if (!isClaimable(disk)) return { said: CHANGED, ...(disk === undefined ? {} : { entry: disk }) };
+    if (version !== 0) earlier = await files.readBytes(backup).catch((error: unknown) => {
+      // Saved over now, those bytes are gone: where the read may work a moment later, the press waits for it.
+      if (isPassing(error)) throw error;
+      report('warning', 'backup-unread', `the bytes saved before at ${backup} cannot be read, so they cannot be kept`, error);
+      return undefined;
+    });
     if (version === undefined || !(await files.writeIf(backup, original, version))) throw new Error('it changed just now');
     if (!isSame(await files.readBytes(backup), original)) throw new Error('it does not read back');
   } catch (error) {
+    await putBack();
     return no(`the original could not be saved first, so nothing was touched (${message(error)})`);
   }
   const pending: PromptPending = { what: ask.what, written: plan.written, at: plan.at, when: ask.now };
@@ -262,11 +297,23 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
       isClaimed = isClaimable(disk);
       return isClaimed ? { ...disk!, pending } : undefined;
     });
-    if (!isClaimed) return { said: CHANGED, ...(stands === undefined ? {} : { entry: stands }) };
+    if (!isClaimed) {
+      await putBack();
+      return { said: CHANGED, ...(stands === undefined ? {} : { entry: stands }) };
+    }
     entry = stands!;
   } catch (error) {
+    await putBack();
     return no(`the list could not be saved, so nothing was touched (${message(error)})`);
   }
+
+  /** Drops the claimed record; false when the list could not take that, which leaves it for the next sweep. */
+  const drop = async (): Promise<boolean> => {
+    const out = await close(files, dir, entry!, pending, false);
+    entry = out.entry;
+    if (out.error !== undefined) report('warning', 'pending-unsaved', `what became of a change to ${plan.real} could not be saved`, out.error);
+    return out.error === undefined;
+  };
 
   // Saved once more, now that the record is claimed: a press on the entry's other side that read the list before the claim
   // may have saved its own file over this backup, and one that has not saved yet misses after this.
@@ -274,21 +321,21 @@ export async function pressApply(files: Files, dir: string, ask: PressAsk, repor
     await files.write(backup, original);
     if (!isSame(await files.readBytes(backup), original)) throw new Error('it does not read back');
   } catch (error) {
-    entry = (await close(files, dir, entry, pending, false)).entry;
+    await drop();
+    await putBack();
     return no(`the original could not be saved first, so nothing was touched (${message(error)})`);
   }
 
   try {
     if (!(await files.writeIf(plan.real, intended, plan.version))) {
-      entry = (await close(files, dir, entry, pending, false)).entry;
-      return no('the file changed just now. Press again');
+      return no((await drop()) ? 'the file changed just now. Press again' : 'the file changed just now. The list could not be saved either, so press again in a minute');
     }
     if (!isSame(await files.readBytes(plan.real), intended)) throw new Error('it does not read back as written');
   } catch (error) {
     report('error', 'write-failed', `writing ${plan.real} failed`, error);
     const how = await restore(files, plan.real, original, intended, pending.when);
     if (how === 'restored') {
-      entry = (await close(files, dir, entry, pending, false)).entry;
+      await drop();
       return no(`the ${noun} failed (${message(error)}) and the file is as it was`);
     }
     return { said: `The ${noun} failed (${message(error)}) and ${how === 'left' ? 'the file has changed since, so it was left alone' : 'the file could not be put back'}. ${saved}`, entry };

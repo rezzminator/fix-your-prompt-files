@@ -25,12 +25,12 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), mtimes = new Map<string, number>(), links = new Map([[RULE, REAL]]);
   const real = (path: string) => links.get(path) ?? path, missing = (path: string) => ({ deny: `${path} failed: ENOENT` }) as never;
   // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
-  const fault: { hangs?: boolean; write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string; drop?: string; unreadable?: string; garbled?: string; hold?: (key: string) => Promise<void> | undefined } = {};
+  const fault: { hangs?: boolean; write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string; drop?: string; unreadable?: string; once?: boolean; code?: string; garbled?: string; hold?: (key: string) => Promise<void> | undefined } = {};
   // 0 is a file that is not there, as `ifVersion` reads it.
   const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], order: string[] = [], prompts: unknown[] = [], sent: { text: string }[] = [], writes: string[] = [], screen: string[] = [], runs: string[] = [], redraws: string[] = [], titles: unknown[] = [];
   let failures = how.failing === undefined ? 0 : 1;
   on('state.get', async (_$, e, next) => { await fault.hold?.((e as unknown as { key: string }).key); return next(e); });
-  on('fs.read', async (_$, e) => { if (e.path === fault.unreadable) return { deny: `${e.path} failed: EACCES` } as never; if (e.path === fault.garbled) return { value: { base64: '//4A' } } as never; const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
+  on('fs.read', async (_$, e) => { if (e.path === fault.unreadable) { if (fault.once === true) fault.unreadable = undefined; return { deny: `${e.path} failed: ${fault.code ?? 'EACCES'}` } as never; } if (e.path === fault.garbled) return { value: { base64: '//4A' } } as never; const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
   on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: mtimes.get(path) ?? 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
   on('fs.list', async (_$, e) => { order.push('read'); const inside = [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)); if (inside.length === 0) return missing(e.path); return { value: inside.map((path) => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false })) } as never; });
   on('fs.write', async (_$, e) => {
@@ -374,6 +374,9 @@ describe('a press on a change the plugin cannot write', () => {
     await ui.unmount();
     expect([w.sent, w.entries()[0]!.state]).toEqual([[], 'open']);
     expect((await look($)).text).toContain('an earlier write to it is not settled yet');
+    w.fault.unreadable = `${LIST}/${id}.backup`;
+    await press($, `hand/${id}/ignored`);
+    expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain(`itssavedbytesat${LIST}/${id}.backupcannotberead.`);
   });
 
   test('opens the entry again, with the reason, when the chat does not take the prompt', async ($, on) => {
@@ -730,6 +733,77 @@ describe('a press that fails half way', () => {
     expect([w.writes, w.files.get(REAL), w.entries()[0]!.state]).toEqual([[], RULE_TEXT, 'open']);
     expect((await look($)).text).toContain('nothing was touched');
   });
+
+  for (const [what, meanwhile, kept] of [
+    ['the list cannot be saved', (w: ReturnType<typeof world>, entry: string) => { w.fault.write = (path, data) => (path === entry && data.includes('"pending"') ? 'deny' : undefined); }, 'earlier'],
+    ['another chat closed the entry', (w: ReturnType<typeof world>, entry: string) => { w.fault.before = (path, data) => { if (path !== entry || !data.includes('"pending"')) return; w.fault.before = undefined; w.change(() => ({ state: 'gone' })); }; }, 'earlier'],
+    ['another chat claimed the entry', (w: ReturnType<typeof world>, entry: string) => { w.fault.before = (path, data) => { if (path !== entry || !data.includes('"pending"')) return; w.fault.before = undefined; w.put(entry.replace('.json', '.backup'), 'theirs'); w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } })); }; }, 'theirs'],
+    ['the saved bytes could not be saved again', (w: ReturnType<typeof world>, entry: string) => { let saves = 0; w.fault.write = (path) => (path === entry.replace('.json', '.backup') && (saves += 1) === 2 ? 'deny' : undefined); }, 'earlier'],
+    ['what was saved did not read back', (w: ReturnType<typeof world>, entry: string) => { const backup = entry.replace('.json', '.backup'); w.fault.before = (path) => { if (path !== backup) return; w.fault.before = undefined; w.fault.unreadable = backup; w.fault.once = true; }; }, 'earlier'],
+    ['the earlier bytes could not be read just then', (w: ReturnType<typeof world>, entry: string) => { w.fault.unreadable = entry.replace('.json', '.backup'); w.fault.code = 'EBUSY'; w.fault.once = true; }, 'earlier'],
+    ['another chat began a write of the same bytes', (w: ReturnType<typeof world>, entry: string) => { w.fault.before = (path, data) => { if (path !== entry || !data.includes('"pending"')) return; w.fault.before = undefined; w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } })); }; }, RULE_TEXT],
+  ] as const) {
+    test(`a press whose claim fails because ${what} leaves the saved bytes`, async ($, on) => {
+      const { w, id, entry, backup } = await flagged($, on);
+      w.put(backup, 'earlier');
+      meanwhile(w, entry);
+      await press($, `write/${id}/ignored`);
+      expect([w.files.get(backup), w.files.get(REAL)]).toEqual([kept, RULE_TEXT]);
+    });
+  }
+
+  for (const [what, breaks] of [
+    ['the file changed', (w: ReturnType<typeof world>) => { w.fault.before = (path) => { if (path === REAL) w.put(REAL, '# Edited\n'); }; }],
+    ['the saved bytes could not be saved again', (w: ReturnType<typeof world>, backup: string) => { let saves = 0; w.fault.write = (path) => (path === backup && (saves += 1) === 2 ? 'deny' : undefined); }],
+    ['the write failed', (w: ReturnType<typeof world>) => { let tries = 0; w.fault.write = (path) => (path === REAL && (tries += 1) === 1 ? 'torn' : undefined); }],
+  ] as const) {
+    test(`a record that cannot be dropped after ${what} is reported`, async ($, on) => {
+      const { w, id, entry, backup } = await flagged($, on);
+      breaks(w, backup);
+      const inner = w.fault.write;
+      let isClaimed = false;
+      w.fault.write = (path, data) => {
+        if (path === entry && isClaimed && !data.includes('"pending"')) return 'deny';
+        isClaimed ||= path === entry && data.includes('"pending"');
+        return inner?.(path, data);
+      };
+      await press($, `write/${id}/ignored`);
+      expect(w.screen.map((line) => (JSON.parse(line) as { text: string }).text).filter((text) => text.includes('could not be saved'))).toEqual([`fix-your-prompt-files: what became of a change to ${REAL} could not be saved: fix-your-prompt-files: $.fs.write: ${entry} failed: EACCES`]);
+      if (what === 'the file changed') expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain('Thelistcouldnotbesavedeither,sopressagaininaminute');
+    });
+  }
+
+  for (const [code, isPassing] of [['EACCES', false], ['EBUSY', true], ['EAGAIN', true], ['EINTR', true], ['EMFILE', true], ['ENFILE', true], ['ETIMEDOUT', true]] as const) {
+    test(`a press on an entry whose saved bytes fail to read with ${code} says ${isPassing ? 'to try again' : 'what to do'}`, async ($, on) => {
+      const { w, id, backup } = await flagged($, on);
+      w.put(backup, RULE_TEXT);
+      w.fault.unreadable = backup;
+      w.fault.code = code;
+      const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never);
+      await settled(ui);
+      w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } }));
+      await $.ui.press({ plugin: 'fix-your-prompt-files', key: `write/${id}/ignored` });
+      await ui.unmount();
+      const said = (await look($)).text.replace(/[\s▎]+/g, '');
+      const want = isPassing ? 'Notwritten:anearlierwritetoitisnotsettledyet;tryagaininaminute.' : `Notwritten:anearlierwritetoitwaslefthalfdone,anditssavedbytesat${backup}cannotberead.Makethatfilereadable,orcheck${REAL}yourselfanddelete${backup},thenpressagain.`.replace(/ /g, '');
+      expect([said.includes(want), said.includes('tryagain'), w.files.get(REAL)]).toEqual([true, isPassing, RULE_TEXT]);
+    });
+  }
+
+  for (const [code, want] of [['EACCES', `Notwritten:anearlierwritetoitwaslefthalfdone,and${REAL}cannotberead(`], ['EBUSY', 'Notwritten:anearlierwritetoitisnotsettledyet;tryagaininaminute.']] as const) {
+    test(`a press on an entry whose prompt file fails to read with ${code} says ${code === 'EBUSY' ? 'to try again' : 'what to do'}`, async ($, on) => {
+      const { w, id, backup } = await flagged($, on);
+      w.put(backup, RULE_TEXT);
+      const ui = await $.ui.mount(site('AbovePrompt', 'terminal') as never);
+      await settled(ui);
+      w.change(() => ({ pending: { what: 'write', written: WRITTEN, at: AT, when: 1 } }));
+      w.fault.unreadable = REAL;
+      w.fault.code = code;
+      await $.ui.press({ plugin: 'fix-your-prompt-files', key: `write/${id}/ignored` });
+      await ui.unmount();
+      expect((await look($)).text.replace(/[\s▎]+/g, '')).toContain(want.replace(/ /g, ''));
+    });
+  }
 
   test('says the file was changed when only the last save fails, and undo still works', async ($, on) => {
     const { w, id, entry } = await flagged($, on);
