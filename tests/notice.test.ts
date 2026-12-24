@@ -3,7 +3,7 @@ import type { PromptCheck, PromptEntry } from '../plugins/fix-your-prompt-files/
 import { cardRows, listParts, quietRows, quietText, seenParts } from '../plugins/fix-your-prompt-files/src/list';
 import { changeParts, changeRows } from '../plugins/fix-your-prompt-files/src/marked';
 import { isPress, rowWidth, type Row } from '../plugins/fix-your-prompt-files/src/node';
-import { fileNames, letterPress, noticeKeys, noticeOf, undoPress, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
+import { drawnKeys, fileNames, letterPress, noticeKeys, noticeOf, undoPress, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
 import { cutEnd, cutRows, cutStart, cutWords, widthOf, wrap } from '../plugins/fix-your-prompt-files/src/text';
 
 const ORDER = 'Every report is a Markdown file in `docs/reports/`; no report is written in another format.';
@@ -343,6 +343,19 @@ it.each([
   ['nothing for the list before', 'l', 'Prompt', false, undefined],
 ])('ctrl+x and a letter presses %s', (_name, letter, component, isListed, press) => {
   expect(letterPress(letter, component, new Map([['f', { does: 'dismiss', id: 'e1' }]]), isListed)).toEqual(press);
+});
+
+it('a drawing that ends after a newer one did sets no keys', () => {
+  const keys = drawnKeys(), first = keys.begin(), second = keys.begin(), press = { does: 'dismiss', id: 'e1' } as const;
+  second(new Map([['n', press]]));
+  first(new Map([['f', press]]));
+  expect([...keys.now()]).toEqual([['n', press]]);
+  // One that ends first still counts until the newer one is done.
+  const third = keys.begin(), fourth = keys.begin();
+  third(new Map([['f', press]]));
+  expect([...keys.now()]).toEqual([['f', press]]);
+  fourth(new Map());
+  expect([...keys.now()]).toEqual([]);
 });
 
 it('a drawn l button wins over opening the list', () => {

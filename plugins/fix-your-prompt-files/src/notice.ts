@@ -39,6 +39,19 @@ type Drawing = Pick<NoticeInput, 'entry' | 'checks' | 'pathOf' | 'columns'> & { 
 /** The letter of each button. `ctrl+x` and the letter presses it from the prompt, so each is one Claude Code leaves unbound after `ctrl+x` (a, b, d, x and y are taken). */
 export const KEYS = { ignored: 'f', followed: 'n', wording: 'f', undo: 'u', list: 'l', leave: 'q' } as const;
 
+/** The keys the band answers to: those of the drawing begun last among the ones that ended. */
+export function drawnKeys() {
+  let begun = 0, set = 0, keys: ReadonlyMap<string, Press> = new Map();
+  return {
+    now: () => keys,
+    /** Called as a drawing begins; what it returns sets that drawing's keys, unless a later one already has. */
+    begin: () => {
+      const at = begun += 1;
+      return (next: ReadonlyMap<string, Press>): void => { if (at >= set) { set = at; keys = next; } };
+    },
+  };
+}
+
 /** What `ctrl+x` and a letter presses: a button of the notice or the quiet lines, else the list once it was open. A pane presses its own letters. */
 export const letterPress = (letter: string, component: string, drawn: ReadonlyMap<string, Press>, isListed: boolean): Press | undefined =>
   component === 'Pane' ? undefined : drawn.get(letter) ?? (letter === KEYS.list && isListed ? { does: 'list' } : undefined);

@@ -7,7 +7,7 @@ import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '
 import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
-import { checkKey, fixLabel, KEYS, letterPress, noticeKeys, noticeOf, undoPress } from '../src/notice';
+import { checkKey, drawnKeys, fixLabel, KEYS, letterPress, noticeKeys, noticeOf, undoPress } from '../src/notice';
 import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
 import { entryChange, entryRead, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
@@ -50,7 +50,7 @@ type State = {
   /** Rows the band above the prompt was last given. */
   bandRows: number;
   /** The buttons now drawn above the prompt, by letter: what `ctrl+x` and a letter presses. */
-  keys: Map<string, Press>;
+  keys: ReturnType<typeof drawnKeys>;
   /** Whether this chat has opened the list. */
   isListed: boolean;
   /** The tools not registered yet, in their fixed order, and whether a late try was spent on them. */
@@ -70,7 +70,7 @@ type State = {
   seen: Map<string, Set<number>>;
   /** The undo presses of the changes this chat wrote: each was on screen, all of it, before it was written. */
   wrote: Set<string>;
-  /** The rows the list last drew, told apart by what places them: the engine's window is known only over these. */
+  /** The rows the list last drew, with what places them: the engine's window is known only over these. */
   drawn: string;
   /** Until when the engine may still be moving that window: a time, so a redraw that never comes leaves nothing waiting. */
   movingUntil: number;
@@ -456,7 +456,7 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
 export const register: Register = (on, options) => {
-  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: new Map(), isListed: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
+  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: drawnKeys(), isListed: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
     try {
@@ -563,25 +563,32 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     // The last drawing's keys answer until this one is ready: a letter pressed while the list is being read is not lost.
-    const pass = () => { st.keys = new Map(); return next(e); };
-    if (e.props.hasSurvey) return pass();
-    st.bandRows = e.props.maxRows;
-    const drawn = (rows: readonly Row[], side?: 'followed' | 'ignored') => {
-      st.keys = e.props.isCollapsed ? new Map() : noticeKeys(rows, side);
-      return rowsDrawn(st, $, ui, rows, true);
+    // Two drawings can overlap: the one begun last has the keys, whichever ends first.
+    const keysSet = st.keys.begin();
+    const pass = () => { keysSet(new Map()); return next(e); };
+    const draw = async () => {
+      if (e.props.hasSurvey) return pass();
+      st.bandRows = e.props.maxRows;
+      const drawn = (rows: readonly Row[], side?: 'followed' | 'ignored') => {
+        keysSet(e.props.isCollapsed ? new Map() : noticeKeys(rows, side));
+        return rowsDrawn(st, $, ui, rows, true);
+      };
+      const entries = await read($, ENTRIES), shown = (await read($, SHOWN)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
+      const ui = $.ui.resolve(e), { Box } = ui, columns = e.props.bodyColumns, entry = shown[0];
+      if (entry === undefined) {
+        const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [{ one, text: line.text }]; }).flatMap(({ one, text }, at) => quietRows(one, text, columns, at === 0));
+        return quiet.length === 0 ? pass() : <Box flexDirection="column">{drawn(quiet.slice(0, Math.max(1, e.props.maxRows)))}</Box>;
+      }
+      const said = (await read($, SAID))[entry.id], turned = await read($, TURNED);
+      const side = turned?.id === entry.id && turned.side !== 'wording' ? turned.side : undefined;
+      const notice = noticeOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: shown.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(side === undefined ? {} : { turned: side }) });
+      return <Box flexDirection="column">{drawn(notice, side)}</Box>;
     };
-    const entries = await read($, ENTRIES), shown = (await read($, SHOWN)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
-    const ui = $.ui.resolve(e), { Box } = ui, columns = e.props.bodyColumns, entry = shown[0];
-    if (entry === undefined) {
-      const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [{ one, text: line.text }]; }).flatMap(({ one, text }, at) => quietRows(one, text, columns, at === 0));
-      return quiet.length === 0 ? pass() : <Box flexDirection="column">{drawn(quiet.slice(0, Math.max(1, e.props.maxRows)))}</Box>;
-    }
-    const said = (await read($, SAID))[entry.id], turned = await read($, TURNED);
-    const side = turned?.id === entry.id && turned.side !== 'wording' ? turned.side : undefined;
-    const notice = noticeOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: shown.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(side === undefined ? {} : { turned: side }) });
-    return <Box flexDirection="column">{drawn(notice, side)}</Box>;
+    // A drawing that fails empties the keys as its own turn, never a newer drawing's.
+    return draw().catch((error: unknown) => { keysSet(new Map()); throw error; });
   }).catch(($, e, next) => {
-    st.keys = new Map();
+    // One cut off for time never reached that: it clears as the newest.
+    if (next.error.kind === 'timeout') st.keys.begin()(new Map());
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing above the prompt failed');
     return next(e);
   });
@@ -589,7 +596,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e), { Box } = ui;
     const now = await $.clock.now(), open = await read($, OPEN), listed = listParts({ entries: await read($, ENTRIES), open, checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now, pathOf: pathOf(st), unread: await read($, UNREAD), isFocused: e.props.isFocused, hasNotice: (await read($, SHOWN)).length > 0 });
-    const drawn = JSON.stringify([open, listed.length, e.props.bodyColumns, e.props.scroll.bodyRows]);
+    const drawn = JSON.stringify([open, listed, e.props.bodyColumns, e.props.scroll.bodyRows]);
     if (drawn !== st.drawn) windowSettle(st, $, now);
     st.drawn = drawn;
     const parts = seenParts(listed, st.seen, { ...e.props.scroll, isMoving: now < st.movingUntil }, e.props.bodyColumns, st.wrote);
@@ -613,7 +620,7 @@ export const register: Register = (on, options) => {
   // `ctrl+x` and a button's letter presses it from the prompt, whatever is typed there, and from any plugin's row above it.
   // A pane with the keys presses its own buttons by their letters.
   on('ui.key', { plugin: '*', key: [...new Set(Object.values(KEYS))].map((letter) => `ctrl+x ${letter}`) }, ($, e, next) => {
-    const press = letterPress(e.key.slice(-1), e.component, st.keys, st.isListed);
+    const press = letterPress(e.key.slice(-1), e.component, st.keys.now(), st.isListed);
     if (press === undefined) return next(e);
     // Not awaited: a key waits 50 ms for its hook, a press may write a file.
     void pressDo(st, $, press);
@@ -638,6 +645,9 @@ export const register: Register = (on, options) => {
   });
 
   on('session.end', async ($, e, next) => {
+    // A press on its way still adds its handover: the list's steps are waited for first. Bounded, so one that never ends
+    // leaves the rest of this hook its part of the engine's own bound.
+    await endFlush(st.work, (ms, signal) => $.clock.sleep(ms, { signal }));
     // A handover still queued ends with the chat: its entry must not stay closed.
     for (const entry of st.handing) await handBack(st, $, entry, 'the chat ended before it took the prompt');
     plog(st, $, 'info', 'ended', 'the session ended', 'session.end', { reason: e.reason });
