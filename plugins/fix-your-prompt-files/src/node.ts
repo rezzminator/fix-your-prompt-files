@@ -15,8 +15,8 @@ export type Press =
 /** What a press that changes a file had on screen: the file and the words. Nothing else may be written by it. */
 export type Drawn = { path: string; old: string; new: string };
 
-export type Span = { text: string; color?: string; ground?: string; isBold?: boolean; isDim?: boolean };
-export type PressPart = { spans: Span[]; press: Press; hotkey?: string };
+export type Span = { text: string; color?: string; isBold?: boolean; isDim?: boolean; isStruck?: boolean };
+export type PressPart = { spans: Span[]; press: Press; hotkey?: string; isGrounded?: boolean };
 /** One row of a drawing: runs of text and buttons, left to right. */
 export type Row = readonly (Span | PressPart)[];
 

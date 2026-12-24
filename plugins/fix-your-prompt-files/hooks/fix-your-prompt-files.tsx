@@ -3,12 +3,11 @@ import type { EngineInterface, Register, RenderElement, UiPressArgument } from '
 import type { PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
 import { changeCheck, pressApply, type PressAsk, type Report } from '../src/apply';
 import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
-import { crackPixels, headlinePixels, pixelRuns, type PixelRun } from '../src/headline';
-import { cardRows, listParts, listText, quietRow, quietText } from '../src/list';
+import { cardRows, listParts, listText, quietRows, quietText } from '../src/list';
 import { ENV, resolveOptions } from '../src/options';
-import { isPress, pressKey, type Press, type Row } from '../src/node';
+import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
-import { checkKey, crackFrom, posterOf, titleGrounds, type Slab } from '../src/poster';
+import { checkKey, noticeOf } from '../src/notice';
 import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
 import { entryChange, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
@@ -16,7 +15,7 @@ import { agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, IMPROVE_ANSWE
 import { VERSION } from '../src/version';
 
 // Thin adapter: what is said, measured and decided lives in src/. The model reports through two tools; a finding becomes
-// one JSON file in the list directory every chat on the machine shares, and shows here: a new conflict as the poster
+// one JSON file in the list directory every chat on the machine shares, and shows here: a new conflict as the notice
 // until it is dismissed, one met again and a bad wording as one quiet line. Nothing is written to a prompt file but by a
 // press on the button that stands under the whole change.
 
@@ -31,10 +30,9 @@ const FALLBACK_COLUMNS = 100;
 const SHORT_ROWS = 18;
 
 const ENTRIES = atom({ plugin: 'fix-your-prompt-files', key: 'entries' } as const, [] as PromptEntry[]);
-const HUGE = atom({ plugin: 'fix-your-prompt-files', key: 'huge' } as const, [] as string[]);
+const SHOWN = atom({ plugin: 'fix-your-prompt-files', key: 'shown' } as const, [] as string[]);
 const QUIET = atom({ plugin: 'fix-your-prompt-files', key: 'quiet' } as const, [] as PromptQuiet[]);
 const CHECKS = atom({ plugin: 'fix-your-prompt-files', key: 'checks' } as const, {} as Record<string, PromptCheck>);
-const ARRIVED = atom({ plugin: 'fix-your-prompt-files', key: 'arrived' } as const, [] as string[]);
 const TURNED = atom({ plugin: 'fix-your-prompt-files', key: 'turned' } as const, null as { id: string; side: PromptSideName } | null);
 const OPEN = atom({ plugin: 'fix-your-prompt-files', key: 'open' } as const, null as string | null);
 const UNREAD = atom({ plugin: 'fix-your-prompt-files', key: 'unread' } as const, 0);
@@ -161,13 +159,13 @@ async function checksRefresh(st: State, $: EngineInterface, entry: PromptEntry):
   await update($, CHECKS, (checks) => ({ ...checks, ...found }));
 }
 
-/** Reads the list afresh and shows it. `pressed` keeps its poster, so what a press on it came to can be read. */
+/** Reads the list afresh and shows it. `pressed` keeps its notice, so what a press on it came to can be read. */
 async function listRead(st: State, $: EngineInterface, pressed?: string): Promise<PromptEntry[]> {
   const { entries, unread } = await listSweep(filesOf($), st.listDir, await read($, ENTRIES), await $.clock.now(), reportTo(st, $, 'listRead'));
   await update($, ENTRIES, () => entries);
   await update($, UNREAD, () => unread);
   const open = new Set(entries.filter((entry) => entry.state === 'open' || (entry.state === 'fixed' && entry.written !== undefined && entry.moved !== true) || entry.id === pressed).map((entry) => entry.id));
-  await update($, HUGE, (huge) => (huge.every((id) => open.has(id)) ? huge : huge.filter((id) => open.has(id))));
+  await update($, SHOWN, (shown) => (shown.every((id) => open.has(id)) ? shown : shown.filter((id) => open.has(id))));
   return entries;
 }
 
@@ -258,10 +256,10 @@ async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, ca
   if (!call.isInteractive) return { entry, isRepeat: !isNew };
   if (entry.kind === 'conflict' && !entry.isSeen) {
     const { id } = entry;
-    await update($, HUGE, (huge) => (huge.includes(id) ? huge : [...huge, id]));
+    await update($, SHOWN, (shown) => (shown.includes(id) ? shown : [...shown, id]));
     if (isNew) {
       const path = (side: PromptSide | undefined) => (side?.path === undefined ? side?.source ?? '' : pathText(side.path, st));
-      $.ui.notify(`Two prompts order opposite things. Followed ${path(entry.sides.followed)}, ignored ${path(entry.sides.ignored)}.`, { title: 'PROMPT CONFLICT' }).catch((error: unknown) => fault(st, $, 'info', 'notify-failed', 'findingFile', error, 'the notification was not sent'));
+      $.ui.notify(`Two prompts order opposite things. Followed ${path(entry.sides.followed)}, ignored ${path(entry.sides.ignored)}.`, { title: 'Two prompts disagree' }).catch((error: unknown) => fault(st, $, 'info', 'notify-failed', 'findingFile', error, 'the notification was not sent'));
     }
   } else {
     const { id } = entry, text = quietText(entry, !isNew && met?.isOther === true, (one) => pathText(one, st));
@@ -315,7 +313,7 @@ async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressA
     }
     case 'hush': { await update($, QUIET, (quiet) => quiet.filter((line) => line.id !== press.id)); return; }
     case 'dismiss': {
-      await update($, HUGE, (huge) => huge.filter((id) => id !== press.id));
+      await update($, SHOWN, (shown) => shown.filter((id) => id !== press.id));
       await say($, press.id, undefined);
       return inTurn(st, async () => {
         const entry = await entryChange(filesOf($), st.listDir, press.id, (disk) => (disk === undefined || disk.isSeen ? undefined : { ...disk, isSeen: true }));
@@ -335,32 +333,22 @@ async function pressRun(st: State, $: EngineInterface, press: Press, e: UiPressA
 
 type Ui = ReturnType<EngineInterface['ui']['resolve']>;
 
-/** Rows of spans and buttons as the surface's elements. The surface draws a button's key in its theme's accent: on a slab that stands on the theme's own ground, or it would not read. */
-function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], hasKeys: boolean, isOnSlab = false): RenderElement[] {
+/** Rows of spans and buttons as the surface's elements. A colour is a theme key; the surface draws a button's key in its theme's accent. */
+function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], hasKeys: boolean): RenderElement[] {
   const { Box, Button, Text } = ui;
-  const spans = (list: readonly { text: string; color?: string; ground?: string; isBold?: boolean; isDim?: boolean }[]) => list.map((span, i) => (
-    <Text key={`s${i}`} wrap="truncate" {...(span.color === undefined ? {} : { color: span.color as `#${string}` })} {...(span.ground === undefined ? {} : { backgroundColor: span.ground as `#${string}` })} {...(span.isBold === true ? { bold: true } : {})} {...(span.isDim === true ? { dimColor: true } : {})}>{span.text}</Text>
+  const spans = (list: readonly Span[]) => list.map((span, i) => (
+    <Text key={`s${i}`} wrap="truncate" {...(span.color === undefined ? {} : { color: span.color })} {...(span.isBold === true ? { bold: true } : {})} {...(span.isDim === true ? { dimColor: true } : {})} {...(span.isStruck === true ? { strikethrough: true } : {})}>{span.text}</Text>
   ));
   return rows.map((row, y) => (
     <Box key={`row${y}`} flexDirection="row" height={1}>
       {row.length === 0 ? <Text> </Text> : row.map((part, x) => (isPress(part)
-        ? <Box key={pressKey(part.press)} {...(isOnSlab ? { backgroundColor: 'userMessageBackground' as const } : {})}><Button key={pressKey(part.press)} plain label={part.spans.map((span) => span.text).join('').trim()} {...(hasKeys && part.hotkey !== undefined ? { hotkey: part.hotkey } : {})} onPress={(e) => pressRun(st, $, part.press, e).catch((error: unknown) => {
+        ? <Box key={pressKey(part.press)} {...(part.isGrounded === true ? { backgroundColor: 'userMessageBackground' as const } : {})}><Button key={pressKey(part.press)} plain label={part.spans.map((span) => span.text).join('').trim()} {...(hasKeys && part.hotkey !== undefined ? { hotkey: part.hotkey } : {})} onPress={(e) => pressRun(st, $, part.press, e).catch((error: unknown) => {
           fault(st, $, 'error', 'press-failed', 'pressRun', error, `the press did not go through (${part.press.does})`);
           return 'id' in part.press ? say($, part.press.id, `That did not work: ${message(error)}`) : undefined;
         })}>{spans(part.spans)}</Button></Box>
         : <Box key={`t${x}`}>{spans([part])}</Box>))}
     </Box>
   )) as RenderElement[];
-}
-
-function pixelsDrawn(ui: Ui, key: string, lines: readonly (readonly PixelRun[])[], width: number): RenderElement {
-  const { Box, Text } = ui;
-  return <Box key={key} flexDirection="column" width={width}>{lines.map((line, y) => <Text key={`k${y}`} wrap="truncate">{line.map((run, x) => <Text key={`c${x}`} color={run.color as `#${string}`} backgroundColor={run.ground as `#${string}`}>{run.text}</Text>)}</Text>)}</Box> as RenderElement;
-}
-
-function slabDrawn(st: State, $: EngineInterface, ui: Ui, slab: Slab, key: string, height: number | undefined): RenderElement {
-  const { Box } = ui;
-  return <Box key={key} flexDirection="column" width={slab.width} {...(height === undefined ? {} : { height })} paddingX={2} backgroundColor={slab.ground.fill as `#${string}`}>{rowsDrawn(st, $, ui, slab.rows, true, true)}</Box> as RenderElement;
 }
 
 /** The person's home and the working folder shorten a path everywhere it is shown. */
@@ -472,43 +460,18 @@ export const register: Register = (on, options) => {
     return { text: `The list could not be read: ${message(next.error)}` };
   });
 
-  on('ui.message', async ($, e, next) => {
-    if (e.data !== 'arrived') return next(e);
-    await update($, ARRIVED, (keys) => (keys.includes(e.element) ? keys : [...keys, e.element]));
-    return {};
-  });
-
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e);
     st.bandRows = e.props.maxRows;
-    const entries = await read($, ENTRIES), huge = (await read($, HUGE)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
-    const ui = $.ui.resolve(e), { Box } = ui, columns = e.props.bodyColumns, entry = huge[0];
+    const entries = await read($, ENTRIES), shown = (await read($, SHOWN)).map((id) => entries.find((entry) => entry.id === id)).filter((entry) => entry !== undefined);
+    const ui = $.ui.resolve(e), { Box } = ui, columns = e.props.bodyColumns, entry = shown[0];
     if (entry === undefined) {
-      const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [{ one, text: line.text }]; }).map(({ one, text }, at) => quietRow(one, text, columns, at === 0));
+      const quiet = (await read($, QUIET)).flatMap((line) => { const one = entries.find((each) => each.id === line.id); return one === undefined ? [] : [{ one, text: line.text }]; }).flatMap(({ one, text }, at) => quietRows(one, text, columns, at === 0));
       return quiet.length === 0 ? next(e) : <Box flexDirection="column">{rowsDrawn(st, $, ui, quiet.slice(0, Math.max(1, e.props.maxRows)), true)}</Box>;
     }
-    const said = (await read($, SAID))[entry.id], turned = await read($, TURNED), arrived = await read($, ARRIVED);
-    const poster = posterOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: huge.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(turned?.id === entry.id && turned.side !== 'wording' ? { turned: turned.side } : {}) });
-    const isTerminal = e.surface === 'terminal', grounds = titleGrounds(poster), left = Math.floor(poster.columns / grounds.length);
-    const crack = isTerminal && poster.strip > 0 ? pixelRuns(crackPixels(poster.strip, crackFrom(poster), poster.height * 2, poster.isMended)) : undefined;
-    return (
-      <Box flexDirection="column" width={poster.columns}>
-        {poster.headline !== undefined && e.surface === 'terminal' ? (() => {
-          const { Client } = $.ui.resolve(e), key = `headline-${entry.id}-${poster.isMended ? 'mended' : 'conflict'}`;
-          if (arrived.includes(key)) return pixelsDrawn(ui, 'headline', pixelRuns(headlinePixels(poster.headline, 1)), poster.columns);
-          return <Client key={key} module="./headline.tsx" props={poster.headline} width={poster.columns} height={poster.headline.rows} />;
-        })()
-          : grounds.length === 2 ? rowsDrawn(st, $, ui, [[{ text: 'PROMPT '.padStart(left), color: grounds[0]!.color, ground: grounds[0]!.ground, isBold: true }, { text: ' CONFLICT'.padEnd(poster.columns - left), color: grounds[1]!.color, ground: grounds[1]!.ground, isBold: true }]], false)
-            : rowsDrawn(st, $, ui, [[{ text: poster.title.padEnd(poster.columns), color: grounds[0]!.color, ground: grounds[0]!.ground, isBold: true }]], false)}
-        <Box flexDirection={poster.isStacked ? 'column' : 'row'}>
-          {slabDrawn(st, $, ui, poster.slabs[0]!, 'slab0', poster.isStacked ? undefined : poster.height)}
-          {crack === undefined ? null : pixelsDrawn(ui, 'crack', crack, poster.strip)}
-          {poster.slabs[1] === undefined ? null : slabDrawn(st, $, ui, poster.slabs[1], 'slab1', poster.isStacked ? undefined : poster.height)}
-        </Box>
-        {poster.said === undefined ? null : rowsDrawn(st, $, ui, poster.said, false)}
-        {rowsDrawn(st, $, ui, [poster.footer], true)}
-      </Box>
-    );
+    const said = (await read($, SAID))[entry.id], turned = await read($, TURNED);
+    const notice = noticeOf({ entry, checks: await read($, CHECKS), columns, rows: Math.max(4, e.props.maxRows), waiting: shown.length, open: entries.filter((one) => one.state === 'open').length, pathOf: pathOf(st), ...(said === undefined ? {} : { said }), ...(turned?.id === entry.id && turned.side !== 'wording' ? { turned: turned.side } : {}) });
+    return <Box flexDirection="column">{rowsDrawn(st, $, ui, notice, true)}</Box>;
   }).catch(($, e, next) => {
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing above the prompt failed');
     return next(e);
@@ -519,8 +482,7 @@ export const register: Register = (on, options) => {
     const parts = listParts({ entries: await read($, ENTRIES), open: await read($, OPEN), checks: await read($, CHECKS), said: await read($, SAID), columns: e.props.bodyColumns, now: await $.clock.now(), pathOf: pathOf(st), unread: await read($, UNREAD) });
     return (
       <Box flexDirection="column">
-        {parts.map((part, i) => ('row' in part ? <Box key={`p${i}`}>{rowsDrawn(st, $, ui, [part.row], true)}</Box>
-          : <Box key={`p${i}`} flexDirection={part.isStacked ? 'column' : 'row'}>{part.slabs.map((slab, n) => slabDrawn(st, $, ui, slab, `slab${n}`, part.isStacked ? undefined : part.height))}</Box>))}
+        {parts.map((part, i) => <Box key={`p${i}`}>{rowsDrawn(st, $, ui, [part.row], true)}</Box>)}
       </Box>
     );
   }).catch(($, e, next) => {

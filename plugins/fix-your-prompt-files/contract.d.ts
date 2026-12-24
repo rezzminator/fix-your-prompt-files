@@ -85,14 +85,12 @@ declare module 'claude-code' {
     'fix-your-prompt-files': {
       /** The list as this chat last read it, newest first. */
       entries: PromptEntry[];
-      /** The conflicts drawn huge, the first on screen, until dismissed. */
-      huge: string[];
+      /** The conflicts shown as the notice, the first on screen, until dismissed. */
+      shown: string[];
       quiet: PromptQuiet[];
       /** By `{entry id}/{side}`. */
       checks: Record<string, PromptCheck>;
-      /** The headlines whose arrival has played, by drawing key: they stand still from then on. */
-      arrived: string[];
-      /** The side whose change the poster shows in place of the two orders, in a short terminal. */
+      /** The side whose change the notice shows in place of the two orders, in a short terminal. */
       turned: { id: string; side: PromptSideName } | null;
       /** The entry open in the pane. */
       open: string | null;

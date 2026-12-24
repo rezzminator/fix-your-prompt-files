@@ -10,15 +10,14 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - plugin: everything that installs and nothing else, since the official plugin directory scans only this folder; its `tests/` is the one dev folder `claude plugin test` requires there · `plugins/fix-your-prompt-files/`
 - manifest: version and `userConfig` · `plugins/fix-your-prompt-files/.claude-plugin/plugin.json`
 - hooks module: the one module `hooks.json` loads, a thin adapter over `src/`, and the only code holding `$` · `plugins/fix-your-prompt-files/hooks/fix-your-prompt-files.tsx`
-- headline module: the client module that plays the poster's arrival on the surface's own clock · `plugins/fix-your-prompt-files/hooks/headline.tsx`
 - `src/`: every decision, wording and measurement, without `$`; what touches files takes the `Files` interface the hooks module hands in · `plugins/fix-your-prompt-files/src/`
 - tools: `flag` reports a conflict, `improve` a better wording; the model finds both, the plugin finds none · `plugins/fix-your-prompt-files/src/tools.ts`
 - look line: the one line beside each request's first tool result, for each loop offered the flag tool (a sub-agent with no recorded offer gets none), naming the plugin and asking whether two loaded prompts conflict · `LOOK_LINE` in `plugins/fix-your-prompt-files/src/tools.ts`
 - entry: one conflict or wording, one JSON file · `plugins/fix-your-prompt-files/contract.d.ts`, `plugins/fix-your-prompt-files/src/entries.ts`
 - list: the directory of entries every chat on the machine shares, read afresh by a sweep that settles, closes and reopens them · `plugins/fix-your-prompt-files/src/store.ts`, `plugins/fix-your-prompt-files/src/sweep.ts`
 - side: one prompt of an entry with its change: `followed` and `ignored` for a conflict, `wording` alone for a wording · `plugins/fix-your-prompt-files/contract.d.ts`
-- poster: a new conflict drawn huge above the prompt until dismissed · `plugins/fix-your-prompt-files/src/poster.ts`
-- quiet line: the one line a wording, or a conflict dismissed or fixed before, gets instead of a poster · `plugins/fix-your-prompt-files/src/list.ts`
+- notice: a new conflict drawn small above the prompt until dismissed · `plugins/fix-your-prompt-files/src/notice.ts`
+- quiet line: the one line a wording, or a conflict dismissed or fixed before, gets instead of a notice · `plugins/fix-your-prompt-files/src/list.ts`
 - press: the user's click or key on a button; a write or an undo runs `pressApply` · `plugins/fix-your-prompt-files/src/apply.ts`
 - backup: the prompt file's bytes from before the last change, `{id}.backup` beside the entry · `plugins/fix-your-prompt-files/src/store.ts`
 - kit test: the function-hook test on the `claude plugin test` kit, driving presses and the shared list end to end · `plugins/fix-your-prompt-files/tests/fix-your-prompt-files.test.tsx`
@@ -27,7 +26,7 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - structure check: the leak scan and the standalone scan · `scripts/check-structure.mjs`
 - release check: the version places, the README's tested-on Claude Code, the dated CHANGELOG section · `scripts/release-check.sh`
 - doctor: read-only health lines from the plugin log and the options · `plugins/fix-your-prompt-files/libexec/doctor`
-- screenshots: the README's pictures of the poster · `assets/`
+- screenshots: the README's pictures of the notice · `assets/`
 - CI: `ci.yml` the one check, `check.yml` the same `check` job on demand, `publish.yml` the release · `.github/workflows/`
 - gitter: the one git writer · `.claude/agents/gitter.md`
 
