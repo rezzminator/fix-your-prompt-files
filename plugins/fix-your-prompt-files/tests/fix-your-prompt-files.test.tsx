@@ -15,7 +15,8 @@ const CALL = {
   fix_dropped: { old: 'a Markdown file.', new: 'a Markdown file, unless a command says otherwise.' }, fix_followed: { old: 'as plain text', new: 'as Markdown' },
 };
 const FIXED = RULE_TEXT.replace('a Markdown file.', 'a Markdown file, unless a command says otherwise.');
-const SCREEN = { text: "On the user's screen. Go on with the work, and open your final reply with one line: **Prompt conflict:** the two prompts, what each orders, the one you followed." };
+const SCREEN = { text: "On the user's screen. Go on with the work, and open your final reply with one line that quotes neither order, since the plugin shows the user both: **Prompt conflict:** the two file names, and the one you followed." };
+const LISTED = "On the user's list. Go on with the work, and open your final reply with one line: **Prompt conflict:** the two prompts, what each orders, the one you followed.";
 
 let clock: MockClock;
 /** Files in memory, `RULE` a symbolic link to `REAL`; `surfaces` empty is a run with no screen. */
@@ -25,11 +26,15 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   const files = new Map<string, string>([[REAL, RULE_TEXT], [COMMAND, COMMAND_TEXT]]), versions = new Map<string, number>(), mtimes = new Map<string, number>(), links = new Map([[RULE, REAL]]);
   const real = (path: string) => links.get(path) ?? path, missing = (path: string) => ({ deny: `${path} failed: ENOENT` }) as never;
   // What a test breaks: a write of `path` fails outright or half done; another chat acts just before one lands.
-  const fault: { hangs?: boolean; write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string; drop?: string; unreadable?: string; once?: boolean; code?: string; garbled?: string; hold?: (key: string) => Promise<void> | undefined } = {};
+  const fault: { hangs?: boolean; write?: (path: string, data: string) => 'torn' | 'deny' | undefined; before?: (path: string, data: string) => void; call?: Record<string, unknown>; hidden?: string; drop?: string; unreadable?: string; once?: boolean; code?: string; garbled?: string; hold?: (key: string) => Promise<void> | undefined; state?: Record<string, unknown> } = {};
   // 0 is a file that is not there, as `ifVersion` reads it.
   const version = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0), tools: string[] = [], notes: string[] = [], opened: unknown[] = [], order: string[] = [], prompts: unknown[] = [], sent: { text: string }[] = [], writes: string[] = [], screen: string[] = [], runs: string[] = [], redraws: string[] = [], titles: unknown[] = [];
   let failures = how.failing === undefined ? 0 : 1;
-  on('state.get', async (_$, e, next) => { await fault.hold?.((e as unknown as { key: string }).key); return next(e); });
+  on('state.get', async (_$, e, next) => {
+    const { key } = e as unknown as { key: string };
+    await fault.hold?.(key);
+    return fault.state?.[key] === undefined ? next(e) : ({ value: { value: fault.state[key], version: 1 } } as never);
+  });
   on('fs.read', async (_$, e) => { if (e.path === fault.unreadable) { if (fault.once === true) fault.unreadable = undefined; return { deny: `${e.path} failed: ${fault.code ?? 'EACCES'}` } as never; } if (e.path === fault.garbled) return { value: { base64: '//4A' } } as never; const text = files.get(real(e.path)); if (text === undefined) return missing(e.path); return { value: (e as { as?: string }).as === 'bytes' ? { base64: (new TextEncoder().encode(text) as Uint8Array & { toBase64: () => string }).toBase64() } : text } as never; });
   on('fs.stat', async (_$, e) => { const path = real(e.path); if (!files.has(path)) return missing(e.path); return { value: { kind: 'file', size: files.get(path)!.length, mtimeMs: mtimes.get(path) ?? 0, isLink: path !== e.path, version: version(path), ...((e as { resolve?: boolean }).resolve === true ? { realPath: path } : {}) } } as never; });
   on('fs.list', async (_$, e) => { order.push('read'); const inside = [...files.keys()].filter((path) => path.startsWith(`${e.path}/`)); if (inside.length === 0) return missing(e.path); return { value: inside.map((path) => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false })) } as never; });
@@ -127,14 +132,24 @@ async function press($: Engine, key: string, component: 'AbovePrompt' | 'Pane' =
   await ui.unmount();
 }
 const NOTICE = ['write/ignored', 'write/followed', 'dismiss', 'list'];
+/** The flag call's own row of the transcript. */
+async function card($: Engine, call: string, surface = 'terminal') {
+  const ui = await $.ui.mount({ plugin: 'fix-your-prompt-files', component: 'ToolUse', requestId: call, surface, viewport: { columns: 120, rows: 40 }, props: { tool: FLAG, tool_use_id: call, input: {}, isRunning: false, isErrored: false, isInterrupted: false } } as never), out = seen(await ui.drawn());
+  await ui.unmount();
+  return out;
+}
+const LINE = '▎ Two prompts disagree  size-report.md over reports.md · ';
+const ORDERS = ['Write the list as plain text.', 'Every report is a Markdown file.'];
 
 describe('a conflict', () => {
   test('is a notice with a fix for each side, on every surface, and names the files', async ($, on) => {
     const w = world(on);
     await start($);
     expect(w.tools).toEqual(['flag', 'improve']);
-    expect((await flag($)).text).toBe(SCREEN.text);
+    expect((await flag($, { tool_use_id: 'call-new' })).text).toBe(SCREEN.text);
     for (const surface of SURFACES) {
+      const row = await card($, 'call-new', surface);
+      expect([row.text, row.buttons]).toEqual([`${LINE}not fixed yet`, ['open']]);
       const band = await look($, 'AbovePrompt', surface);
       expect(band.buttons).toEqual(NOTICE);
       for (const part of ['.claude/commands/size-report.md:1', 'rules/reports.md:3', 'Write the list as plain text.', 'Every report is a Markdown file.', 'because: You typed it.', 'Yes, fix reports.md', 'No, fix size-report.md']) expect(band.text).toContain(part);
@@ -158,6 +173,16 @@ describe('a conflict', () => {
     expect(w.entries().map((entry) => entry.times)).toEqual([2]);
     await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } } as never);
     expect((await look($)).buttons).toEqual([]);
+  });
+
+  test('keeps its row whole where an earlier version filed the call', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await flag($);
+    // As 0.1.1 filed it: the bare id. The host keeps the value over the reload that brings this version in.
+    w.fault.state = { calls: { 'call-old': w.entries()[0]!.id } };
+    const row = await card($, 'call-old');
+    for (const order of ORDERS) expect(row.text).toContain(order);
   });
 
   test('closes when a quoted text is gone from its file', async ($, on) => {
@@ -203,11 +228,13 @@ describe('a press', () => {
     const fixed = await look($);
     expect(fixed.buttons).toEqual(['dismiss', 'undo', 'list']);
     expect(fixed.text).toContain('rules/reports.md:3');
+    expect((await card($, `call-${calls}`)).text).toBe(`${LINE}fixed in reports.md:3`);
     await $.prompt.submit({ text: 'go on', wait: false, origin: { kind: 'composer' } } as never);
     expect(w.prompts).toEqual([['The user changed a prompt you have loaded, /w/rules/reports.md: “a Markdown file.” now reads “a Markdown file, unless a command says otherwise.”. Follow the file as it now reads.']]);
     await press($, `undo/${id}`);
     expect([w.files.get(REAL), w.entries()[0]!.state]).toEqual([RULE_TEXT, 'open']);
     expect((await look($)).buttons).toEqual(NOTICE);
+    expect((await card($, `call-${calls}`)).text).toBe(`${LINE}not fixed yet`);
   });
 
   test('writes nothing when the old words came to stand twice', async ($, on) => {
@@ -276,8 +303,15 @@ describe('what the model is told', () => {
   test('with no screen the list keeps the entry, and a sub-agent\'s conflict is told to the main chat', async ($, on) => {
     const w = world(on, { surfaces: [] });
     await start($);
-    expect((await flag($, { agentId: 'agent-1' })).text).toBe(SCREEN.text.replace('screen', 'list'));
+    expect((await flag($, { agentId: 'agent-1' })).text).toBe(LISTED);
     expect([w.entries().length, w.notes]).toEqual([1, []]);
+    // No notice was drawn for it: its row keeps both orders.
+    const row = await card($, `call-${calls}`);
+    for (const order of ORDERS) expect(row.text).toContain(order);
+    // The main chat's own row too: it is the screen that decides, not who met the conflict.
+    await flag($, { tool_use_id: 'call-main' });
+    const main = await card($, 'call-main');
+    for (const order of ORDERS) expect(main.text).toContain(order);
     const [owed] = (await call($, 'Agent')).context!;
     expect(owed).toBe('The Explore agent met two loaded prompts that order opposite things: it followed /w/.claude/commands/size-report.md (“Write the list as plain text.”) and not /w/rules/reports.md (“Every report is a Markdown file.”). Open your final reply with one line saying so, starting **Prompt conflict:**');
   });

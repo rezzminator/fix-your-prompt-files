@@ -1,13 +1,13 @@
 import { atom, read, update } from 'claude-code';
 import type { EngineInterface, Register, RenderElement } from 'claude-code';
-import type { PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
+import type { PromptCall, PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
 import { changeCheck, pressApply, pressHand, type PressAsk, type Report } from '../src/apply';
 import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
 import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '../src/list';
 import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
-import { checkKey, drawnKeys, fixLabel, KEYS, letterPress, noticeKeys, noticeOf, undoPress } from '../src/notice';
+import { checkKey, drawnKeys, fixLabel, KEYS, letterPress, listKeyKept, noticeKeys, noticeOf, undoPress } from '../src/notice';
 import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
 import { entryChange, entryRead, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
@@ -16,7 +16,8 @@ import { VERSION } from '../src/version';
 
 // Thin adapter: what is said, measured and decided lives in src/. The model reports through two tools; a finding becomes
 // one JSON file in the list directory every chat on the machine shares, and shows here: a new conflict as the notice
-// until it is dismissed, one met again and a bad wording as one quiet line. Nothing is written to a prompt file but by a
+// until it is dismissed, one met again after a dismiss and a bad wording as one quiet line. A conflict's row of the transcript is one line,
+// its two orders in it only where there was no screen for a notice. Nothing is written to a prompt file but by a
 // press on the button that stands under the whole change; a change it cannot write is handed to Claude, by a press too.
 
 const NAME = 'fix-your-prompt-files';
@@ -39,7 +40,7 @@ const TURNED = atom({ plugin: 'fix-your-prompt-files', key: 'turned' } as const,
 const OPEN = atom({ plugin: 'fix-your-prompt-files', key: 'open' } as const, null as string | null);
 const UNREAD = atom({ plugin: 'fix-your-prompt-files', key: 'unread' } as const, 0);
 const SAID = atom({ plugin: 'fix-your-prompt-files', key: 'said' } as const, {} as Record<string, string>);
-const CALLS = atom({ plugin: 'fix-your-prompt-files', key: 'calls' } as const, {} as Record<string, string>);
+const CALLS = atom({ plugin: 'fix-your-prompt-files', key: 'calls' } as const, {} as Record<string, PromptCall>);
 
 type Log = { queue: PluginLogQueue; session?: string };
 type State = {
@@ -51,8 +52,8 @@ type State = {
   bandRows: number;
   /** The buttons now drawn above the prompt, by letter: what `ctrl+x` and a letter presses. */
   keys: ReturnType<typeof drawnKeys>;
-  /** Whether this chat has opened the list. */
-  isListed: boolean;
+  /** Whether `ctrl+x l` opens the list with nothing drawn: this chat opened it, or met a conflict with a screen. */
+  hasListKey: boolean;
   /** The tools not registered yet, in their fixed order, and whether a late try was spent on them. */
   toolsDue: readonly (typeof TOOLS)[number][];
   isRetried: boolean;
@@ -268,10 +269,12 @@ async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, ca
     entry = made;
   }
   await entryShow($, entry);
-  await update($, CALLS, (calls) => ({ ...calls, [call.id]: entry.id }));
+  await update($, CALLS, (calls) => ({ ...calls, [call.id]: { id: entry.id, hasScreen: call.isInteractive } }));
   await checksRefresh(st, $, entry);
   plog(st, $, 'info', isNew ? 'entry-new' : 'entry-again', `a ${entry.kind} was reported`, 'findingFile', { id: entry.id, kind: entry.kind, times: entry.times, agent: entry.agent, hasFiles: SIDE_NAMES.map((name) => entry.sides[name]?.path !== undefined || entry.sides[name] === undefined) });
   if (!call.isInteractive) return { entry, isRepeat: !isNew };
+  // The transcript holds no orders: once the notice or the quiet line is gone, the list key is the way to them.
+  if (entry.kind === 'conflict') st.hasListKey = true;
   if (entry.kind === 'conflict' && !entry.isSeen) {
     const { id } = entry;
     await update($, SHOWN, (shown) => (shown.includes(id) ? shown : [...shown, id]));
@@ -368,7 +371,7 @@ async function handBack(st: State, $: EngineInterface, entry: PromptEntry, why: 
 
 /** `id` null opens the list as it was left. */
 async function paneOpen(st: State, $: EngineInterface, id: string | null, isFocused: boolean): Promise<void> {
-  st.isListed = true;
+  st.hasListKey = true;
   st.seen.clear();
   st.drawn = '';
   // Opened before anything is awaited: a key's hook has answered by the time the list is read, and an open after that counts
@@ -456,7 +459,7 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
 export const register: Register = (on, options) => {
-  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: drawnKeys(), isListed: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
+  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: drawnKeys(), hasListKey: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
     try {
@@ -472,6 +475,8 @@ export const register: Register = (on, options) => {
       await toolsRegister(st, $, 'session.start');
       await $.command.register({ name: COMMAND, description: 'The prompt conflicts and better words Claude has met, with a fix for each' });
       await inTurn(st, () => listRead(st, $));
+      // A reload of the code keeps what the host holds of this chat and drops the list key with the module.
+      if (listKeyKept(Object.values(await read($, CALLS)).map(callOf), await read($, ENTRIES))) st.hasListKey = true;
       plog(st, $, 'info', 'started', 'the session started', 'session.start', { open: (await read($, ENTRIES)).filter((entry) => entry.state === 'open').length });
     } catch (error) {
       fault(st, $, 'error', 'start-failed', 'session.start', error, 'starting failed, conflicts may go unshown in this chat');
@@ -620,7 +625,7 @@ export const register: Register = (on, options) => {
   // `ctrl+x` and a button's letter presses it from the prompt, whatever is typed there, and from any plugin's row above it.
   // A pane with the keys presses its own buttons by their letters.
   on('ui.key', { plugin: '*', key: [...new Set(Object.values(KEYS))].map((letter) => `ctrl+x ${letter}`) }, ($, e, next) => {
-    const press = letterPress(e.key.slice(-1), e.component, st.keys.now(), st.isListed);
+    const press = letterPress(e.key.slice(-1), e.component, st.keys.now(), st.hasListKey);
     if (press === undefined) return next(e);
     // Not awaited: a key waits 50 ms for its hook, a press may write a file.
     void pressDo(st, $, press);
@@ -629,17 +634,17 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== FLAG_TOOL && e.props.tool !== IMPROVE_TOOL) return next(e);
-    const entry = await cardEntry($, e.props.tool_use_id);
-    if (entry === undefined) return next(e);
+    const card = await cardOf($, e.props.tool_use_id);
+    if (card === undefined) return next(e);
     const ui = $.ui.resolve(e), { Box } = ui;
-    return <Box flexDirection="column" marginTop={1}>{rowsDrawn(st, $, ui, cardRows(entry, (e.viewport?.columns ?? FALLBACK_COLUMNS) - 4, pathOf(st)), false)}</Box>;
+    return <Box flexDirection="column" marginTop={1}>{rowsDrawn(st, $, ui, cardRows(card.entry, (e.viewport?.columns ?? FALLBACK_COLUMNS) - 4, pathOf(st), card.hasScreen), false)}</Box>;
   }).catch(($, e, next) => {
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing the call in the transcript failed');
     return next(e);
   });
 
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    if ((e.props.tool !== FLAG_TOOL && e.props.tool !== IMPROVE_TOOL) || (await cardEntry($, e.props.tool_use_id)) === undefined) return next(e);
+    if ((e.props.tool !== FLAG_TOOL && e.props.tool !== IMPROVE_TOOL) || (await cardOf($, e.props.tool_use_id)) === undefined) return next(e);
     const { Box } = $.ui.resolve(e);
     return <Box display="none" />;
   });
@@ -658,7 +663,11 @@ export const register: Register = (on, options) => {
   });
 };
 
-async function cardEntry($: EngineInterface, call: string): Promise<PromptEntry | undefined> {
-  const id = (await read($, CALLS))[call];
-  return id === undefined ? undefined : (await read($, ENTRIES)).find((entry) => entry.id === id);
+/** What a flag call filed. 0.1.1 filed the bare id, and the host's values outlive the reload that brings this version in. */
+const callOf = (filed: PromptCall | string): PromptCall => (typeof filed === 'string' ? { id: filed, hasScreen: false } : filed);
+
+async function cardOf($: EngineInterface, id: string): Promise<{ entry: PromptEntry; hasScreen: boolean } | undefined> {
+  const filed = (await read($, CALLS))[id], call = filed === undefined ? undefined : callOf(filed);
+  const entry = call === undefined ? undefined : (await read($, ENTRIES)).find((one) => one.id === call.id);
+  return call === undefined || entry === undefined ? undefined : { entry, hasScreen: call.hasScreen };
 }

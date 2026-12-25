@@ -1,4 +1,4 @@
-import type { PromptCheck, PromptEntry, PromptSide, PromptSideName } from '../contract';
+import type { PromptCall, PromptCheck, PromptEntry, PromptSide, PromptSideName } from '../contract';
 import { SIDE_NAMES } from './entries';
 import { changeRows } from './marked';
 import { isPress, rowWidth, type Press, type PressPart, type Row, type Span } from './node';
@@ -52,9 +52,13 @@ export function drawnKeys() {
   };
 }
 
-/** What `ctrl+x` and a letter presses: a button of the notice or the quiet lines, else the list once it was open. A pane presses its own letters. */
-export const letterPress = (letter: string, component: string, drawn: ReadonlyMap<string, Press>, isListed: boolean): Press | undefined =>
-  component === 'Pane' ? undefined : drawn.get(letter) ?? (letter === KEYS.list && isListed ? { does: 'list' } : undefined);
+/** What `ctrl+x` and a letter presses: a button of the notice or the quiet lines, else the list where the chat has its key. A pane presses its own letters. */
+export const letterPress = (letter: string, component: string, drawn: ReadonlyMap<string, Press>, hasListKey: boolean): Press | undefined =>
+  component === 'Pane' ? undefined : drawn.get(letter) ?? (letter === KEYS.list && hasListKey ? { does: 'list' } : undefined);
+
+/** Whether a chat whose module was reloaded keeps the list key: it filed a conflict while it had a screen. */
+export const listKeyKept = (calls: readonly PromptCall[], entries: readonly PromptEntry[]): boolean =>
+  calls.some((call) => call.hasScreen && entries.some((entry) => entry.id === call.id && entry.kind === 'conflict'));
 
 /** The letters a notice answers: its drawn buttons' own, and on a change too long for it that side's letter, which opens the list as `l` does. */
 export function noticeKeys(rows: readonly Row[], turned?: 'followed' | 'ignored'): Map<string, Press> {

@@ -56,11 +56,14 @@ export const LOOK_LINE = `From the user's fix-your-prompt-files plugin, not from
 
 type Said = { text: string };
 const REPLY = '**Prompt conflict:** the two prompts, what each orders, the one you followed.';
+const SHOWN_REPLY = '**Prompt conflict:** the two file names, and the one you followed.';
 
 /** What a flag call answers the model. */
 export function flagAnswer(how: { isRepeat: boolean; isInteractive: boolean }): Said {
   const place = how.isInteractive ? (how.isRepeat ? 'On the user\'s list already, and named on their screen.' : 'On the user\'s screen.') : 'On the user\'s list.';
-  return { text: `${place} Go on with the work, and open your final reply with one line: ${REPLY}` };
+  // With a screen the plugin shows the orders itself: a reply that quotes them shows them twice.
+  const reply = how.isInteractive ? `one line that quotes neither order, since the plugin shows the user both: ${SHOWN_REPLY}` : `one line: ${REPLY}`;
+  return { text: `${place} Go on with the work, and open your final reply with ${reply}` };
 }
 export const IMPROVE_ANSWER = 'Kept for the user. Name it in one line of your final reply.';
 

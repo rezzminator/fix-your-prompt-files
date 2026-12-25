@@ -81,6 +81,9 @@ export type PromptCheck =
 /** One line above the prompt that a repeat or a better wording earns. */
 export type PromptQuiet = { id: string; text: string };
 
+/** The entry a call filed, and whether the chat had a screen to show it on then. */
+export type PromptCall = { id: string; hasScreen: boolean };
+
 declare module 'claude-code' {
   interface PluginState {
     'fix-your-prompt-files': {
@@ -99,8 +102,8 @@ declare module 'claude-code' {
       unread: number;
       /** What the last press came to, by entry. */
       said: Record<string, string>;
-      /** The entry each flag call filed, by tool_use_id, for its card in the transcript. */
-      calls: Record<string, string>;
+      /** What each flag call filed, by tool_use_id, for its card in the transcript. */
+      calls: Record<string, PromptCall>;
     };
   }
 }

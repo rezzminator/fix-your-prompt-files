@@ -3,7 +3,7 @@ import { SIDE_NAMES } from './entries';
 import { changeRows } from './marked';
 import { isPress, rowWidth, type Row, type Span } from './node';
 import { barred, button, entryRows, fileNames, KEYS, NARROW, roomOf, shortPath, sideRows, sideTitle, type PathOf, type Tone } from './notice';
-import { ageText, cutRows, cutStart, cutWords, oneLine, widthOf, wrap } from './text';
+import { ageText, cutEnd, cutRows, cutStart, cutWords, oneLine, widthOf, wrap } from './text';
 
 // The list in one line an entry: the band's quiet line, the pane's rows, an opened entry, the transcript's card, and the
 // text a run with no screen prints.
@@ -103,12 +103,20 @@ function openedParts(entry: PromptEntry, input: ListInput): ListPart[] {
   ].map((row) => ({ row }));
 }
 
-/** The call's card in the transcript: its true state now, and each side's order in two rows. */
-export function cardRows(entry: PromptEntry, columns: number, pathOf: PathOf): Row[] {
+/** The call's card in the transcript, with its true state now. A conflict is one line where there was a screen for its notice,
+ * which holds the orders; else the card holds each side's order in two rows. Better words keep their whole card. */
+export function cardRows(entry: PromptEntry, columns: number, pathOf: PathOf, hasScreen: boolean): Row[] {
   const room = roomOf(columns), tone = toneOf(entry), title: Span = { text: entry.kind === 'wording' ? 'Better words' : 'Two prompts disagree', color: tone, isBold: true };
   const left = room - widthOf(title.text) - 2, state = stateText(entry);
-  const rows: Row[] = [[{ press: { does: 'open', id: entry.id }, spans: [title, { text: `  ${cutWords(state, left)}`, isDim: true }] }]];
-  const wording = entry.sides.wording;
+  const open = { does: 'open', id: entry.id } as const, wording = entry.sides.wording;
+  if (wording === undefined && hasScreen) {
+    // A narrow row gives up the files' names before it gives up the state.
+    const names = fileNames(entry, pathOf), end = ` · ${state}`, named = left - widthOf(end);
+    const record = named < 2 ? cutWords(state, left) : `${cutEnd(`${names.followed} over ${names.ignored}`, named)}${end}`;
+    const spans = left < 2 ? [{ ...title, text: cutWords(title.text, room) }] : [title, { text: `  ${record}`, isDim: true }];
+    return barred([[{ press: open, spans }]], tone);
+  }
+  const rows: Row[] = [[{ press: open, spans: [title, { text: `  ${cutWords(state, left)}`, isDim: true }] }]];
   if (wording === undefined) for (const name of ['followed', 'ignored'] as const) rows.push(...sideRows({ entry, checks: {}, columns, pathOf }, name, { orderRows: 2, isWhy: false, isSmall: columns < NARROW }));
   else rows.push([{ text: cutStart(sideTitle(wording, pathOf), room), isBold: true }], ...cutRows(wrap(oneLine(wording.order), room), 2, room).map((text): Row => [{ text }]), ...changeRows(wording.change, room));
   return barred(rows, tone);

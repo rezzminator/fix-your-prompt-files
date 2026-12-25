@@ -3,7 +3,7 @@ import type { PromptCheck, PromptEntry } from '../plugins/fix-your-prompt-files/
 import { cardRows, listParts, quietRows, quietText, seenParts } from '../plugins/fix-your-prompt-files/src/list';
 import { changeParts, changeRows } from '../plugins/fix-your-prompt-files/src/marked';
 import { isPress, rowWidth, type Row } from '../plugins/fix-your-prompt-files/src/node';
-import { drawnKeys, fileNames, letterPress, noticeKeys, noticeOf, undoPress, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
+import { drawnKeys, fileNames, letterPress, listKeyKept, noticeKeys, noticeOf, undoPress, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
 import { cutEnd, cutRows, cutStart, cutWords, widthOf, wrap } from '../plugins/fix-your-prompt-files/src/text';
 
 const ORDER = 'Every report is a Markdown file in `docs/reports/`; no report is written in another format.';
@@ -219,8 +219,40 @@ describe('the other places', () => {
     ['better words', quietRows(wording(), quietText(wording(), false, pathOf), 70, true), ['▎ Better words  gitter.md · before any commit on develop…  q:  clear']],
     ['in a narrow window', quietRows(entry(), quietText(entry(), false, pathOf), 45, true), ['▎ Prompts disagree again', '▎ size-report.md won over', '▎ CLAUDE.md  q:  clear']],
   ])('the quiet line: %s', (_name, rows, expected) => { expect(lines(rows)).toEqual(expected); });
-  it('the card draws the same bar and labels', () => {
-    expect(lines(cardRows(entry(), 70, pathOf))).toEqual([
+  const paths = (followed: string, ignored: string): PromptEntry => {
+    const each = entry();
+    each.sides.followed!.path = followed;
+    each.sides.ignored!.path = ignored;
+    return each;
+  };
+  const LINE = '▎ Two prompts disagree  size-report.md over CLAUDE.md · ';
+  it.each<[string, PromptEntry, number, string]>([
+    ['open', entry(), 100, `${LINE}not fixed yet`],
+    ['dismissed', entry({ isSeen: true }), 100, `${LINE}not fixed yet`],
+    ['fixed', written(), 100, `${LINE}fixed in CLAUDE.md:3`],
+    ['handed over', entry({ state: 'handed' }), 100, `${LINE}handed to Claude`],
+    ['gone', entry({ state: 'gone' }), 100, `${LINE}gone from the files`],
+    ['names apart by case', paths('/w/claude.md', '/w/CLAUDE.md'), 100, '▎ Two prompts disagree  claude.md over CLAUDE.md · not fixed yet'],
+    ['names apart by folder', paths('/w/pkg/CLAUDE.md', '/w/CLAUDE.md'), 100, '▎ Two prompts disagree  pkg/CLAUDE.md over CLAUDE.md · not fixed yet'],
+    ['just fitting', entry(), 69, `${LINE}not fixed yet`],
+    ['one cell short, the names give way', entry(), 68, '▎ Two prompts disagree  size-report.md over CLAUDE.… · not fixed yet'],
+    ['the least of the names', entry(), 42, '▎ Two prompts disagree  s… · not fixed yet'],
+    ['no room for a name', entry(), 41, '▎ Two prompts disagree  not fixed yet'],
+    ['the least of the state', entry(), 26, '▎ Two prompts disagree  n…'],
+    ['the title alone', entry(), 25, '▎ Two prompts disagree'],
+    ['narrower than the title', entry(), 15, '▎ Two prompts…'],
+  ])('the transcript keeps one line for a conflict: %s', (_name, each, columns, expected) => {
+    const rows = cardRows(each, columns, pathOf, true);
+    expect(lines(rows)).toEqual([expected]);
+    expect(rowWidth(rows[0]!)).toBeLessThanOrEqual(columns);
+    expect(rows.flatMap((row) => row.filter(isPress).map((part) => part.press))).toEqual([{ does: 'open', id: each.id }]);
+  });
+  it('better words keep their whole card beside a notice', () => {
+    expect(lines(cardRows(wording(), 70, pathOf, true))).toEqual(lines(cardRows(wording(), 70, pathOf, false)));
+    expect(lines(cardRows(wording(), 70, pathOf, true))[2]).toBe('▎ before any commit on develop the brief states the branch and why');
+  });
+  it('with no screen for a notice the card draws the same bar and labels', () => {
+    expect(lines(cardRows(entry(), 70, pathOf, false))).toEqual([
       '▎ Two prompts disagree  not fixed yet',
       '▎ followed   .claude/commands/size-report.md',
       '▎            Write the list to `report.txt` at the repository root, as',
@@ -339,11 +371,19 @@ it.each([
   ["a drawn button, from another plugin's row", 'f', 'AbovePrompt', false, { does: 'dismiss', id: 'e1' }],
   ['nothing in a pane, which presses its own', 'f', 'Pane', true, undefined],
   ['nothing for a letter not drawn', 'n', 'Prompt', true, undefined],
-  ['the list once it was open', 'l', 'Prompt', true, { does: 'list' }],
-  ['nothing for the list before', 'l', 'Prompt', false, undefined],
-])('ctrl+x and a letter presses %s', (_name, letter, component, isListed, press) => {
-  expect(letterPress(letter, component, new Map([['f', { does: 'dismiss', id: 'e1' }]]), isListed)).toEqual(press);
+  ['the list where the chat has its key', 'l', 'Prompt', true, { does: 'list' }],
+  ['nothing for the list without it', 'l', 'Prompt', false, undefined],
+])('ctrl+x and a letter presses %s', (_name, letter, component, hasListKey, press) => {
+  expect(letterPress(letter, component, new Map([['f', { does: 'dismiss', id: 'e1' }]]), hasListKey)).toEqual(press);
 });
+
+it.each([
+  ['a conflict filed with a screen', [{ id: 'e1', hasScreen: true }], entry(), true],
+  ['one filed with no screen', [{ id: 'e1', hasScreen: false }], entry(), false],
+  ['better words', [{ id: 'e1', hasScreen: true }], entry({ kind: 'wording' }), false],
+  ['a call whose entry is gone', [{ id: 'e2', hasScreen: true }], entry(), false],
+  ['no call', [], entry(), false],
+])('a reload keeps the list key for %s', (_name, calls, one, kept) => { expect(listKeyKept(calls, [one])).toBe(kept); });
 
 it('a drawing that ends after a newer one did sets no keys', () => {
   const keys = drawnKeys(), first = keys.begin(), second = keys.begin(), press = { does: 'dismiss', id: 'e1' } as const;

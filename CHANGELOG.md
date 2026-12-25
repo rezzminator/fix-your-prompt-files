@@ -6,6 +6,7 @@ Every release of fix-your-prompt-files. Versions follow [semantic versioning](ht
 
 ### Changed
 
+- With a screen attached, a conflict's row in the transcript is one line: the two files and its state. The orders show in the notice and the list, and Claude is asked to name the two files in its reply without quoting them; `ctrl+x` `l` opens the list once a chat has met a conflict, with or without a notice on screen. A conflict reported with no screen keeps both orders in its row.
 - A button's letter is now `f` Yes, `n` No, `u` undo, `l` list and `q` dismiss, back or clear, since Claude Code takes other `ctrl+x` letters itself. The copy button is gone.
 - Where the plugin cannot write a change, because the prompt has no file, its words are not found exactly once, or the file cannot be safely written, the button hands it to Claude in the same chat and closes the entry; nothing is copied to the clipboard. A refused handover reopens the entry with its reason.
 - In the list, a button that writes, undoes or hands over first scrolls until its whole change has been in the window; the press after that acts. Undoing a change written in this chat needs no scroll.

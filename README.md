@@ -15,7 +15,7 @@
 1. **The notice.** Before the work the conflict touches is written, a notice appears above the prompt: the order Claude followed, its file and line, and why; then the order it ignored. It stays until you dismiss it or a press settles it, in the colours of your theme, and takes less room in a short terminal.
 2. **Two ways to settle it.** Claude chose right? `Yes` changes the ignored file. You wanted the other one? `No` changes the followed file. The whole change stands under its button (a short terminal shows it at the first press), marked like an editor's pen: words that stay dim, words that go struck through, words that come bold.
 3. **Fixed.** One press writes the change, one more press takes it back. Where the plugin cannot write it, because the prompt has no file, its words are not found there exactly once, or the file cannot be safely written, the button reads `have Claude fix it`: the press hands the change to Claude in this chat and closes the entry.
-4. **A card in the transcript** where Claude met the conflict; it says whether it is fixed by now.
+4. **One line in the transcript** where Claude met the conflict: the two files, and whether it is fixed by now. The orders are in the notice and the list; only a conflict reported with no screen attached keeps both in the transcript.
 5. **One quiet line** when a conflict you dismissed, fixed or handed to Claude turns up again, in any chat. Until then each new chat that meets it shows the notice again.
 6. **Better words, quietly.** A prompt that left Claude to guess, was out of date or cost steps for nothing gets one line and a suggestion, never a notice.
 
@@ -45,7 +45,7 @@ Click a button, or press `ctrl+x` and then its letter, straight from the prompt:
 | `n` | No: change the followed file, the same way |
 | `q` | Dismiss, go back from one shown change, or clear a quiet line |
 | `u` | Undo a change just written |
-| `l` | Open the list |
+| `l` | Open the list; it still does once the notice is gone |
 
 Your own key binding on `ctrl+x` and one of these letters wins: then `ctrl+x` `tab` puts the keys on the notice, where the letter alone presses, and `esc` goes back to the prompt.
 
