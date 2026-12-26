@@ -22,11 +22,19 @@ describe('a finding met again is the listed entry', () => {
   const tabs = { followed: side('/w/a.md', 'Never use tabs in code'), ignored: side('/w/b.md', 'Always use tabs in code') };
   const emojis = { followed: side('/w/a.md', 'Never use emojis in code'), ignored: side('/w/b.md', 'Always use emojis in code') };
   const unfiled: PromptFinding = { kind: 'conflict', why: '', sides: { followed: A, ignored: side(undefined, 'Answer in one line.', '') } };
+  const unfiledAs = (followed: PromptSide, order: string, source = 'system prompt'): PromptFinding => ({ kind: 'conflict', why: '', sides: { followed, ignored: side(undefined, order, '', { source }) } });
   const linked = (path: string): PromptFinding => ({ kind: 'conflict', why: '', sides: { followed: { ...side(path, A.order), real: '/store/a.md' }, ignored: B } });
   it.each<[string, PromptFinding, PromptFinding, boolean]>([
     ['another conflict in the same two files', { ...conflict, sides: tabs }, { ...conflict, sides: emojis }, false],
     ['a side with no file, met again', unfiled, unfiled, true],
-    ['the same words from another source with no file', unfiled, { ...unfiled, sides: { followed: A, ignored: side(undefined, 'Answer in one line.', '', { source: '/other' }) } }, false],
+    ['the same words from another source with no file', unfiled, unfiledAs(A, 'Answer in one line.', '/other'), true],
+    ['the same order with no file against another prompt', unfiled, unfiledAs(side(undefined, 'Write a report file.'), 'Answer in one line.', '/other'), true],
+    ['six words of a longer order with no file', unfiledAs(A, 'Do not write report or summary files.'), unfiledAs(B, 'not write report or summary files', '/other'), true],
+    ['five words of a longer order with no file', unfiledAs(A, 'Do not write report or summary files.'), unfiledAs(B, 'write report or summary files', '/other'), false],
+    ['a short order with no file inside another', unfiled, unfiledAs(B, 'in one line', '/other'), false],
+    ['another order with no file, against the same prompt', unfiled, unfiledAs(A, 'Answer in French.'), false],
+    ['the same order with no file, then quoted from a file', unfiled, { ...unfiled, sides: { followed: B, ignored: side('/w/c.md', 'Answer in one line.') } }, false],
+    ['the same order from a file, then quoted with no file', { ...unfiled, sides: { followed: B, ignored: side('/w/c.md', 'Answer in one line.') } }, unfiled, false],
     ['one file under two names', linked('/w/a.md'), linked('/w/link.md'), true],
   ])('%s', (_name, listed, finding, isMet) => { expect(entryMet([entryNew('n', listed, 1)], finding) !== undefined).toBe(isMet); });
   it.each(['fixed', 'gone'] as const)('is not a closed one: %s', (state) => { expect(entryMet([{ ...entry, state }], conflict)).toBeUndefined(); });

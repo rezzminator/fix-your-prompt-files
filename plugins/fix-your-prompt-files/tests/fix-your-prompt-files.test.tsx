@@ -216,6 +216,17 @@ describe('a conflict', () => {
   });
 });
 
+test('one order with no file is one entry however each report names it; another order, or a file that holds it, is another', async ($, on) => {
+  const w = world(on), note = 'Do NOT Write report files.';
+  w.files.set('/w/rules/notes.md', `${note}\n`);
+  await start($);
+  const report = (at: number, over: Record<string, unknown> = {}) => flag($, { followed_source: `brief ${at}`, followed_order: `Write report ${at} to a file.`, dropped_source: `system prompt, part ${at}`, dropped_order: note, fix_dropped: { old: note, new: 'Write the files a brief asks for.' }, ...over });
+  for (let at = 1; at <= 11; at += 1) await report(at);
+  await report(12, { dropped_order: 'Answer in one line.' });
+  await report(13, { dropped_source: '/w/rules/notes.md' });
+  expect(w.entries().map((entry) => [entry.sides.ignored!.order, entry.sides.ignored!.path ?? 'no file', entry.times]).sort()).toEqual([['Answer in one line.', 'no file', 1], [note, '/w/rules/notes.md', 1], [note, 'no file', 11]]);
+});
+
 describe('a press', () => {
   test('writes the change behind the link, and a second one takes it back byte for byte', async ($, on) => {
     const w = world(on);
@@ -360,7 +371,9 @@ The user's decision: that was right, so this prompt changes.
 Old words: “of its own”
 New words: “of ours”
 
-Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project's own rules for prompt files. If no file holds them, change nothing and say so in one line.`;
+Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project's own rules for prompt files. If no file holds them because they are built into Claude Code or a tool, write the exception into the user's own standing prompt file that reaches the loops meeting this conflict (a global or project rule, or CLAUDE.md), by the project's own rules for prompt files; if such a file already states the exception, change nothing and say where it stands. If no file holds them for any other reason, such as a one-off brief, change nothing and say so in one line.`;
+/** What ends the handed text of every other side. */
+const CHANGE_OR_SAY = 'Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project\'s own rules for prompt files. If no file holds them, change nothing and say so in one line.';
 
 describe('a press on a change the plugin cannot write', () => {
   test('hands it to Claude once, closes the entry and takes the notice down', async ($, on) => {
@@ -378,6 +391,19 @@ describe('a press on a change the plugin cannot write', () => {
     expect([w.entries()[0]!.state, w.entries()[0]!.isSeen, w.writes, (await look($)).buttons]).toEqual(['handed', true, [], []]);
     expect((await look($, 'Pane')).text).toContain('handed to Claude');
   });
+
+  for (const [what, side, over] of [
+    ['a followed prompt with no file', 'followed', { followed_source: "the parent's brief" }],
+    ['an ignored file that does not hold the words', 'ignored', { fix_dropped: { old: 'words that are not there', new: 'others' } }],
+  ] as const) {
+    test(`asks for the file, or nothing, for ${what}`, async ($, on) => {
+      const w = world(on);
+      await start($);
+      await flag($, over);
+      await press($, `hand/${w.entries()[0]!.id}/${side}`);
+      expect((w.sent as { text: string }[]).map((one) => one.text.split('\n\n').at(-1))).toEqual([CHANGE_OR_SAY]);
+    });
+  }
 
   test('settles a write another chat left half done before handing over', async ($, on) => {
     const w = world(on);
@@ -991,6 +1017,21 @@ test('a file named outright is kept though misquoted, and no other loaded file t
   const band = await look($);
   expect(band.text).toContain('its words were not found in rules/reports.md');
   expect(band.buttons).toEqual(['hand/ignored', 'write/followed', 'dismiss', 'list']);
+});
+
+test('a loaded file that only quotes an order with no file is not where it comes from', async ($, on) => {
+  const w = world(on), note = 'Do NOT Write report files.', excepting = '/w/rules/exception.md', stating = '/w/rules/notes.md';
+  w.put(excepting, `A named output file is written: the note "${note}" covers only files nobody asked for.\n`);
+  w.put(stating, `Never say “hello”. ${note}\n`);
+  await start($);
+  const load = (path: string) => ({ path, kind: 'project', content: w.files.get(path)! });
+  const report = () => flag($, { dropped_source: 'system prompt', dropped_order: 'Write report files.', fix_dropped: { old: 'Write report files.', new: 'Write the files a brief asks for.' } });
+  await $.prompt.context({ blocks: [], instructionFiles: [load(excepting)] } as never);
+  await report();
+  expect(w.entries().map((entry) => entry.sides.ignored!.path ?? 'no file')).toEqual(['no file']);
+  await $.prompt.context({ blocks: [], instructionFiles: [load(stating)] } as never);
+  await report();
+  expect(w.entries().map((entry) => entry.sides.ignored!.path ?? 'no file').sort()).toEqual([stating, 'no file']);
 });
 
 test('two differing installs of a plugin leave nothing to write', async ($, on) => {

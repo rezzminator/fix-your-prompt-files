@@ -73,6 +73,9 @@ export const agentLine = (entry: PromptEntry): string => `The ${oneLine(entry.ag
 /** What the model is told when the person's press changed a prompt it has loaded. */
 export const changedLine = (path: string, before: string, after: string): string => `The user changed a prompt you have loaded, ${path}: “${before}” now reads “${after}”. Follow the file as it now reads.`;
 
+/** For an ignored order with no file: what Claude Code or a tool says cannot be edited, only excepted. */
+const BUILT_IN = 'If no file holds them because they are built into Claude Code or a tool, write the exception into the user\'s own standing prompt file that reaches the loops meeting this conflict (a global or project rule, or CLAUDE.md), by the project\'s own rules for prompt files; if such a file already states the exception, change nothing and say where it stands. If no file holds them for any other reason, such as a one-off brief, change nothing and say so in one line.';
+
 /** The prompt a press submits for a change the plugin cannot write itself: `why` it cannot, `label` the button pressed. */
 export function handText(entry: PromptEntry, name: PromptSideName, why: string, label: string): string {
   const side = entry.sides[name]!, other = name === 'ignored' ? entry.sides.followed : entry.sides.ignored;
@@ -83,7 +86,7 @@ export function handText(entry: PromptEntry, name: PromptSideName, why: string, 
   return [
     `The user pressed “${label}” in the fix-your-prompt-files plugin: a prompt needs new words, and the plugin cannot write them itself (${why}).`,
     [`The prompt that was wrong: ${called(side)}`, ...finding, `Old words: “${side.change.old}”`, `New words: “${side.change.new}”`].join('\n'),
-    'Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project\'s own rules for prompt files. If no file holds them, change nothing and say so in one line.',
+    `Find the durable file those words came from: the command, agent, rule or skill file the prompt was built from. Make this change there, by the project's own rules for prompt files. ${name === 'ignored' && side.path === undefined ? BUILT_IN : 'If no file holds them, change nothing and say so in one line.'}`,
   ].join('\n\n');
 }
 

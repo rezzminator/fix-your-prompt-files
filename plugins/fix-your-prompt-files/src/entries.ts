@@ -31,6 +31,16 @@ function isSameSide(a: PromptSide | undefined, b: PromptSide | undefined, kind: 
   return kind === 'wording' && a.change.old !== '' && b.change.old !== '' ? isSameQuote(a.change.old, b.change.old) : isSameQuote(a.order, b.order);
 }
 
+/** The fewest words of an order with no file that tell it inside a longer one: fewer stand in many orders. */
+const PART_WORDS = 6;
+
+/** One order with no file, whatever named it: a sentence built into Claude Code or a tool is one cause, met against any prompt. */
+function isSameUnfiled(a: PromptSide, b: PromptSide): boolean {
+  if ((a.real ?? a.path) !== undefined || (b.real ?? b.path) !== undefined || !isSameQuote(a.order, b.order)) return false;
+  const x = wordsOf(a.order), y = wordsOf(b.order);
+  return x === y || Math.min(x.split(' ').length, y.split(' ').length) >= PART_WORDS;
+}
+
 /** The entry a finding meets again, open or handed to Claude and so not fixed yet, and whether the chat followed the other prompt this time. */
 export function entryMet(entries: readonly PromptEntry[], finding: PromptFinding): { entry: PromptEntry; isOther: boolean } | undefined {
   for (const entry of entries) {
@@ -39,6 +49,7 @@ export function entryMet(entries: readonly PromptEntry[], finding: PromptFinding
     if (finding.kind === 'wording') { if (isSameSide(a.wording, b.wording, 'wording')) return { entry, isOther: false }; continue; }
     if (isSameSide(a.followed, b.followed, 'conflict') && isSameSide(a.ignored, b.ignored, 'conflict')) return { entry, isOther: false };
     if (isSameSide(a.followed, b.ignored, 'conflict') && isSameSide(a.ignored, b.followed, 'conflict')) return { entry, isOther: true };
+    if (isSameUnfiled(a.ignored!, b.ignored!)) return { entry, isOther: false };
   }
   return undefined;
 }
@@ -58,6 +69,9 @@ const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** Whether quoted words stand in a text, however its lines are broken. */
 export const holdsQuote = (text: string, quote: string): boolean => flat(quote) !== '' && flat(text).includes(flat(quote));
+
+/** Whether a text states an order itself and does not only cite it: a file that excepts a sentence quotes it, and is not where it comes from. */
+export const statesQuote = (text: string, quote: string): boolean => holdsQuote(text.replace(/"[^"\n]*"|“[^”\n]*”/g, (cited) => (holdsQuote(cited, quote) ? '""' : cited)), quote);
 
 /** An open entry closes when a quoted text is gone from its file, or the file is. A file that could not be read closes nothing. */
 export function entryIsGone(entry: PromptEntry, texts: PromptTexts): boolean {

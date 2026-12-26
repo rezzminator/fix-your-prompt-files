@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code';
 import type { EngineInterface, Register, RenderElement } from 'claude-code';
 import type { PromptCall, PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
 import { changeCheck, pressApply, pressHand, type PressAsk, type Report } from '../src/apply';
-import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, type PromptFinding } from '../src/entries';
+import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, statesQuote, type PromptFinding } from '../src/entries';
 import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '../src/list';
 import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
@@ -211,12 +211,12 @@ async function promptPlaces(st: State, $: EngineInterface): Promise<PromptPlaces
 }
 
 /** The side with its file. A path means that file or none. A name means the first file it can name that holds the quoted
- * order, then the old words; else a loaded file that holds the whole order; else the first it can name. */
+ * order, then the old words; else a loaded file that states the whole order; else the first it can name. */
 async function sideFound(st: State, $: EngineInterface, side: PromptSide, places: PromptPlaces): Promise<PromptSide> {
   const files = filesOf($), report = reportTo(st, $, 'sideFound'), { isPath, files: candidates, fallback } = promptFileCandidates(side.source, places);
-  const look = async (path: string) => {
+  const look = async (path: string, holds = holdsQuote) => {
     const text = await promptText(files, path, report);
-    return typeof text === 'string' ? { path, isQuoted: holdsQuote(text, side.order), isOldFound: holdsQuote(text, side.change.old) } : undefined;
+    return typeof text === 'string' ? { path, isQuoted: holds(text, side.order), isOldFound: holdsQuote(text, side.change.old) } : undefined;
   };
   let first: Awaited<ReturnType<typeof look>>, old: Awaited<ReturnType<typeof look>>, found: Awaited<ReturnType<typeof look>>;
   for (const path of candidates) {
@@ -227,7 +227,7 @@ async function sideFound(st: State, $: EngineInterface, side: PromptSide, places
   }
   if (found === undefined) found = old;
   for (const path of found === undefined ? fallback : []) {
-    const one = await look(path);
+    const one = await look(path, statesQuote);
     if (one?.isQuoted === true) { found = one; break; }
   }
   found ??= first;
