@@ -4,7 +4,7 @@ import { test } from './untimed';
 
 // Run with `claude plugin test plugins/fix-your-prompt-files`: `on` here sits beneath the plugin and stands for the engine.
 
-const FLAG = 'mcp__fix-your-prompt-files__flag', IMPROVE = 'mcp__fix-your-prompt-files__improve';
+const FLAG = 'mcp__fix-your-prompt-files__flag', REFLECT = 'mcp__fix-your-prompt-files__reflect';
 const LIST = '/home-test/.local/state/fix-your-prompt-files/list';
 const RULE = '/w/rules/reports.md', COMMAND = '/w/.claude/commands/size-report.md', REAL = '/store/reports.md';
 const RULE_TEXT = '# Notes\n\nEvery report is a Markdown file.\n', COMMAND_TEXT = 'Write the list as plain text.\n';
@@ -84,7 +84,7 @@ function world(on: On, how: { surfaces?: readonly string[]; env?: Record<string,
   return { mtimes, redraws, order, runs, files, tools, notes, opened, prompts, sent, writes, screen, titles, entries, fault, put, change };
 }
 
-type Listed = { id: string; state: string; times: number; last: number; isSeen: boolean; agent?: string; moved?: boolean; pending?: unknown; written?: Record<string, unknown>; sides: Record<string, { path?: string; order: string; change: { old: string; new: string } }> };
+type Listed = { id: string; state: string; times: number; last: number; isSeen: boolean; agent?: string; moved?: boolean; pending?: unknown; written?: Record<string, unknown>; sides: Record<string, { path?: string; order: string; idea?: Record<string, string>; change: { old: string; new: string } }> };
 const CHANGE = { old: 'a Markdown file.', new: 'a Markdown file, unless a command says otherwise.' };
 const AT = RULE_TEXT.indexOf(CHANGE.old);
 /** The record a press leaves while it writes. */
@@ -145,7 +145,7 @@ describe('a conflict', () => {
   test('is a notice with a fix for each side, on every surface, and names the files', async ($, on) => {
     const w = world(on);
     await start($);
-    expect(w.tools).toEqual(['flag', 'improve']);
+    expect(w.tools).toEqual(['flag', 'reflect']);
     expect((await flag($, { tool_use_id: 'call-new' })).text).toBe(SCREEN.text);
     for (const surface of SURFACES) {
       const row = await card($, 'call-new', surface);
@@ -271,16 +271,125 @@ describe('a press', () => {
   });
 });
 
-test('better words are a quiet line and an entry the list opens, never the notice', async ($, on) => {
-  const w = world(on);
-  await start($);
-  const out = await $.tool.run({ tool: IMPROVE, tool_use_id: 'call-i', source: '/size-report', cost: 'It named no order.', old: 'the list', new: 'the sorted list' } as never) as { text?: string };
-  expect(out.text).toBe('Kept for the user. Name it in one line of your final reply.');
-  const quiet = await look($);
-  expect(quiet.buttons).toEqual(['open', 'hush']);
-  await press($, `open/${w.entries()[0]!.id}`);
-  expect(w.opened).toEqual(['prompt-files']);
-  for (const surface of SURFACES) expect((await look($, 'Pane', surface)).buttons).toEqual(['fold', 'write/wording']);
+const IDEAS = [
+  { prompt: '/size-report', change: 'Say in what order the list goes.', saves: 'one guess and one rewrite', old: 'the list', new: 'the sorted list' },
+  { prompt: RULE, change: 'Name the folder reports go to.', saves: 'two searches' },
+];
+let reflections = 0;
+/** One reflect call; its row of the transcript is `reflect-{n}`. */
+const reflect = ($: Engine, suggestions: readonly Record<string, unknown>[] = IDEAS, over: Record<string, unknown> = {}) => $.tool.run({ tool: REFLECT, tool_use_id: `reflect-${reflections += 1}`, goal: 'The size report.', friction: 'The order was a guess, the folder a search.', suggestions, ...over } as never) as Promise<{ text?: string; deny?: string }>;
+const KEPT = "Kept on the user's list. End your final reply with **Prompt suggestions:** and one plain line for each: the prompt's file, the change, what it would have saved.";
+
+describe('a reflection', () => {
+  test('is one quiet line and one entry a suggestion, the costliest first, never the notice', async ($, on) => {
+    const w = world(on);
+    await start($);
+    expect((await reflect($)).text).toBe(KEPT);
+    const quiet = await look($);
+    expect(quiet.buttons).toEqual(['open', 'hush']);
+    expect(quiet.text).toBe('▎ Suggested change  1 of 2: size-report.md · Say in what order the list goes.   clear ');
+    expect(w.notes).toEqual([]);
+    const ui = await $.ui.mount({ plugin: 'fix-your-prompt-files', component: 'ToolUse', requestId: 'r', surface: 'terminal', viewport: { columns: 120, rows: 40 }, props: { tool: REFLECT, tool_use_id: `reflect-${reflections}`, input: {}, isRunning: false, isErrored: false, isInterrupted: false } } as never);
+    expect(seen(await ui.drawn()).text).toBe('▎ Suggested changes▎ size-report.md · Say in what order the list goes.▎ reports.md · Name the folder reports go to.');
+    await ui.unmount();
+    const id = w.entries().find((entry) => entry.sides.wording!.path === COMMAND)!.id;
+    await press($, `open/${id}`);
+    expect(w.opened).toEqual(['prompt-files']);
+    for (const surface of SURFACES) {
+      const pane = await look($, 'Pane', surface);
+      expect(pane.buttons).toEqual(['fold', 'write/wording', 'fold']);
+      expect(pane.text.indexOf('size-report.md')).toBeLessThan(pane.text.indexOf('reports.md '));
+    }
+    expect(w.writes).toEqual([]);
+    await press($, `write/${id}/wording`, 'Pane');
+    expect([w.writes, w.files.get(COMMAND)]).toEqual([[COMMAND], 'Write the sorted list as plain text.\n']);
+    await press($, `undo/${id}`, 'Pane');
+    expect(w.files.get(COMMAND)).toBe(COMMAND_TEXT);
+  });
+
+  test('with no exact words is handed to Claude by a press, and writes nothing', async ($, on) => {
+    const w = world(on);
+    await start($);
+    await reflect($, [IDEAS[1]!]);
+    const { id } = w.entries()[0]!;
+    await press($, `open/${id}`);
+    expect((await look($, 'Pane')).buttons).toEqual(['fold', 'hand/wording']);
+    expect(w.sent).toEqual([]);
+    await press($, `hand/${id}/wording`, 'Pane');
+    await clock.advance(1);
+    expect([w.writes, w.entries()[0]!.state]).toEqual([[], 'handed']);
+    expect(w.sent.map(({ text }) => text)).toEqual([[
+      'The user pressed “Have Claude fix it” in the fix-your-prompt-files plugin: a prompt needs a change, and the plugin cannot write it itself (the suggestion is in plain words, with no exact ones).',
+      [`The prompt to change: ${RULE}`, 'The change: Name the folder reports go to.', 'It would have saved: two searches', 'The work it was met in: The size report.', 'What went wrong there: The order was a guess, the folder a search.'].join('\n'),
+      "Make this change in that file, or in the durable file it was built from, by the project's own rules for prompt files. If no file holds it, or the file says so already, change nothing and say so in one line.",
+    ].join('\n\n')]);
+  });
+
+  // As the versions up to 0.1.1 filed a better wording: its cost for an order, and no idea.
+  for (const [name, source, buttons, state, text] of [
+    ['is written by a press', { source: '/size-report', path: COMMAND }, 'write/wording', 'fixed', 'Write the sorted list as plain text.\n'],
+    ['with no file is handed over by a press', { source: 'system prompt' }, 'hand/wording', 'handed', COMMAND_TEXT],
+  ] as const) {
+    test(`an earlier version filed, on the list all along, ${name}`, async ($, on) => {
+      const w = world(on);
+      w.put(`${LIST}/old-1.json`, JSON.stringify({ version: 1, id: 'old-1', kind: 'wording', why: '', sides: { wording: { ...source, order: 'It named no order.', isQuoted: false, isOldFound: true, change: { old: 'the list', new: 'the sorted list' } } }, first: 1, last: 1, times: 1, isSeen: false, state: 'open' }));
+      await start($);
+      await press($, 'fold/old-1', 'Pane');
+      const pane = await look($, 'Pane');
+      expect(pane.buttons).toEqual(['fold', buttons]);
+      expect(pane.text).toContain('It named no order.');
+      await press($, buttons.replace('/', '/old-1/'), 'Pane');
+      await clock.advance(1);
+      expect([w.entries()[0]!.state, w.files.get(COMMAND)]).toEqual([state, text]);
+      expect(w.sent.map((one) => one.text.includes('What its words cost: It named no order.'))).toEqual(state === 'handed' ? [true] : []);
+    });
+  }
+
+  const scratch = '/tmp/work/brief.md', AGAIN = 'If a durable prompt produced it or should have covered this, call once more for that prompt alone; else drop the suggestion and leave it out of your reply.';
+  for (const [name, suggestions, env, text, count] of [
+    ['a throwaway file beside a durable one', [{ ...IDEAS[1], prompt: scratch }, IDEAS[0]], {}, `${KEPT}\n\nNot kept, since a throwaway file is never loaded again: ${scratch}. ${AGAIN}`, 1],
+    ['a throwaway file alone', [{ ...IDEAS[1], prompt: scratch }], {}, `Not kept, since a throwaway file is never loaded again: ${scratch}. ${AGAIN}`, 0],
+    ["a file in the machine's own temporary folder", [{ ...IDEAS[1], prompt: '/scratch/b.md' }], { TMPDIR: '/scratch/' }, `Not kept, since a throwaway file is never loaded again: /scratch/b.md. ${AGAIN}`, 0],
+  ] as const) {
+    test(`keeps no suggestion about ${name}`, async ($, on) => {
+      const w = world(on, { env });
+      await start($);
+      expect((await reflect($, suggestions as never)).text).toBe(text);
+      expect(w.entries().length).toBe(count);
+    });
+  }
+
+  for (const [name, suggestions, over] of [
+    ['no suggestion', [], {}], ['suggestions that are no list', 'x', {}], ['a suggestion that names no prompt', [{ ...IDEAS[0], prompt: ' ' }], {}],
+    ['one that says no change', [{ ...IDEAS[0], change: undefined }], {}], ['no friction', IDEAS, { friction: '' }], ['an empty one among good ones', [IDEAS[0], null], {}],
+  ] as const) {
+    test(`with ${name} is refused whole`, async ($, on) => {
+      const w = world(on);
+      await start($);
+      expect(await reflect($, suggestions as never, over)).toEqual({ deny: 'A reflection needs the goal, the friction, and for each suggestion its prompt, the change and what it would have saved.' });
+      expect(w.entries()).toEqual([]);
+    });
+  }
+
+  test('of a sub-agent reaches the main chat once, three suggestions at most, and stays out of its own reply', async ($, on) => {
+    const w = world(on);
+    await start($);
+    const four = ['One.', 'Two.', 'Three.', 'Four.'].map((change) => ({ prompt: RULE, change, saves: 'a step' }));
+    expect((await reflect($, four, { agentId: 'agent-1' })).text).toBe("Kept: the main chat tells the user. Leave it out of your reply.");
+    expect(w.entries().map((entry) => entry.agent)).toEqual(['Explore', 'Explore', 'Explore', 'Explore']);
+    const told = async () => ((await $.tool.call({ tool: 'Agent', tool_use_id: 't' } as never)) as { context?: string[] }).context ?? [];
+    const [owed] = await told();
+    expect(owed).toBe(`Sub-agents met friction in their prompts, kept on the user's list. End your final reply with **Prompt suggestions:** and one plain line for each, your own among them, five at most, the costliest first: the prompt's file, the change, what it would have saved.\n- the Explore agent, ${RULE}: One. (a step)\n- the Explore agent, ${RULE}: Two. (a step)\n- the Explore agent, ${RULE}: Three. (a step)\n- 1 more: /prompt-files`);
+    await reflect($, four.slice(0, 1), { agentId: 'agent-1' });
+    expect((await told()).filter((line) => line.startsWith('Sub-agents'))).toEqual([]);
+  });
+
+  test('that cannot be kept is told in the reply', async ($, on) => {
+    const w = world(on);
+    await start($);
+    w.fault.write = () => 'deny';
+    expect((await reflect($)).text).toBe('The list could not be written. End your final reply with **Prompt suggestions:** and one plain line for each: the prompt\'s file, the change, what it would have saved.');
+  });
 });
 
 describe('what the model is told', () => {
@@ -300,7 +409,7 @@ describe('what the model is told', () => {
     expect([await told('agent-1'), await told('agent-1')]).toEqual([LOOK, []]);
     w.fault.hidden = 'agent-2';
     await offer('agent-2');
-    await offer('agent-3', IMPROVE);
+    await offer('agent-3', REFLECT);
     await offer('agent-4', FLAG, 'call');
     expect([await told('agent-2'), await told('agent-3'), await told('agent-4'), await told('agent-5')]).toEqual([[], [], [], []]);
     await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never);
@@ -309,6 +418,41 @@ describe('what the model is told', () => {
     await offer(undefined);
     await $.prompt.submit({ text: 'again', wait: false, origin: { kind: 'composer' } } as never);
     expect(await told()).toEqual([]);
+  });
+
+  test('the reflect line comes with the fifth result of a piece of work and each fiftieth, for loops offered the tool, until the work was reflected on', async ($, on) => {
+    const w = world(on);
+    await start($);
+    const REFLECT_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: When this piece of work is done, before your final reply, look back over all of it: did you have to correct, work around, repeat or find out something that a loaded prompt got wrong or left out, or run a step that served nothing? Then call \`${REFLECT}\` once, however well it ended. If it went smoothly, say nothing of this.`;
+    /** Which of the next `n` results carry the line. */
+    const at = async (n: number, agentId?: string, tool = 'Bash') => { const out: number[] = []; for (let i = 1; i <= n; i += 1) if (((await call($, tool, agentId)).context ?? []).includes(REFLECT_LINE)) out.push(i); return out; };
+    const submit = (over: Record<string, unknown>) => $.prompt.submit({ text: 'x', wait: false, origin: { kind: 'composer' }, ...over } as never);
+    expect(await at(100)).toEqual([5, 50, 100]);
+    // A request of four steps is never asked, and the next one starts its own count.
+    for (const kind of ['composer', 'sdk', 'bridge', 'peer']) { await submit({ origin: { kind } }); expect(await at(4)).toEqual([]); }
+    // What a background agent or the person adds to running work goes on with it.
+    await submit({ origin: { kind: 'task-notification' } });
+    expect(await at(2)).toEqual([1]);
+    await submit({ turnId: 'turn-1' });
+    expect(await at(43)).toEqual([]);
+    // The plugin's own tools are no step of the work.
+    await submit({});
+    expect(await at(9, undefined, REFLECT)).toEqual([]);
+    expect(await at(4)).toEqual([]);
+    await reflect($);
+    expect(await at(60)).toEqual([]);
+    // A refused fifth step leaves the line to the next result.
+    await submit({});
+    expect(await at(4)).toEqual([]);
+    w.fault.call = { deny: 'no' };
+    expect(await at(1)).toEqual([]);
+    w.fault.call = undefined;
+    expect(await at(2)).toEqual([1]);
+    expect(await at(6, 'agent-1')).toEqual([]);
+    await $.tool.offer({ tool: REFLECT, provider: { plugin: 'fix-your-prompt-files' }, for: 'list', agentId: 'agent-2' } as never);
+    expect(await at(6, 'agent-2')).toEqual([5]);
+    await $.tool.offer({ tool: FLAG, provider: { plugin: 'fix-your-prompt-files' }, for: 'list', agentId: 'agent-3' } as never);
+    expect(await at(6, 'agent-3')).toEqual([]);
   });
 
   test('with no screen the list keeps the entry, and a sub-agent\'s conflict is told to the main chat', async ($, on) => {
@@ -340,7 +484,7 @@ test('a tool that missed the start is registered once more at the next turn', as
   await start($);
   expect(w.tools).toEqual([]);
   await $.turn.start({ turnId: 't1' } as never);
-  expect(w.tools).toEqual(['flag', 'improve']);
+  expect(w.tools).toEqual(['flag', 'reflect']);
 });
 
 test('the list directory is the one asked for', async ($, on) => {
@@ -972,7 +1116,7 @@ describe('the list stays true', () => {
   test('an entry that cannot be read is counted and takes no notice down', async ($, on) => {
     const { w, entry } = await flagged($, on);
     w.put(entry, '{');
-    await $.tool.run({ tool: IMPROVE, tool_use_id: 'call-u', source: '/size-report', cost: 'It named no order.', old: 'the list', new: 'the sorted list' } as never);
+    await reflect($, IDEAS.slice(0, 1));
     expect((await look($)).buttons).toEqual(NOTICE);
     await press($, 'list');
     expect((await look($, 'Pane')).text).toContain('1 list entry could not be read');
@@ -990,7 +1134,7 @@ describe('the list stays true', () => {
     const { w, entry } = await flagged($, on);
     w.put(REAL, '# Notes\n');
     w.fault.write = (path) => (path === entry ? 'deny' : undefined);
-    await $.tool.run({ tool: IMPROVE, tool_use_id: 'call-s', source: '/size-report', cost: 'It named no order.', old: 'the list', new: 'the sorted list' } as never);
+    await reflect($, IDEAS.slice(0, 1));
     expect(w.entries().length).toBe(2);
     expect((await look($)).buttons).toEqual(NOTICE);
   });
@@ -1061,7 +1205,7 @@ for (const [what, result] of [['failed', { result: 'boom', isError: true }], ['r
 test('quiet lines give their key to the top one alone', async ($, on) => {
   world(on);
   await start($);
-  for (const [call, old] of [['q1', 'the list'], ['q2', 'plain text']] as const) await $.tool.run({ tool: IMPROVE, tool_use_id: call, source: '/size-report', cost: 'It named no order.', old, new: 'the sorted list' } as never);
+  for (const [call, old] of [['q1', 'the list'], ['q2', 'plain text']] as const) await reflect($, [{ ...IDEAS[0], change: call, old }]);
   const quiet = await look($);
   expect(quiet.buttons).toEqual(['open', 'hush', 'open', 'hush']);
   expect(quiet.keys).toEqual(['q']);

@@ -1,4 +1,4 @@
-import type { PromptEntry, PromptPending, PromptSide, PromptSideName, PromptWritten } from '../contract';
+import type { PromptEntry, PromptIdea, PromptPending, PromptSide, PromptSideName, PromptWritten } from '../contract';
 
 // The list every chat on the machine shares, one JSON file an entry: what an entry is, when a finding is one already
 // listed, and when an entry closes.
@@ -22,13 +22,13 @@ function isSameQuote(a: string, b: string): boolean {
 }
 
 /** The same file and the same order. Showing one conflict twice is better than writing one over another. A wording's
- * `order` is the model's own account of a cost, so there the quoted old words tell it. */
+ * `order` is the model's own account, so there the quoted old words tell it, else the change it asks for. */
 function isSameSide(a: PromptSide | undefined, b: PromptSide | undefined, kind: PromptEntry['kind']): boolean {
   if (a === undefined || b === undefined) return false;
   const file = a.real ?? a.path;
   if (file !== (b.real ?? b.path)) return false;
   if (file === undefined && wordsOf(a.source) !== wordsOf(b.source)) return false;
-  return kind === 'wording' && a.change.old !== '' && b.change.old !== '' ? isSameQuote(a.change.old, b.change.old) : isSameQuote(a.order, b.order);
+  return kind === 'wording' && a.change.old !== '' && b.change.old !== '' ? isSameQuote(a.change.old, b.change.old) : isSameQuote(a.idea?.change ?? a.order, b.idea?.change ?? b.order);
 }
 
 /** The fewest words of an order with no file that tell it inside a longer one: fewer stand in many orders. */
@@ -62,6 +62,11 @@ export function entryAgain(entry: PromptEntry, finding: PromptFinding, now: numb
   return { ...rest, ...finding, state: 'open', last: now, times: entry.times + 1 };
 }
 
+/** A suggestion that quotes no words to replace: no press can write it, only Claude. */
+export const isPlain = (side: PromptSide): boolean => side.idea !== undefined && side.change.old.trim() === '';
+/** Whether a side has exact words to draw; a suggestion in plain words alone has none. */
+export const hasWords = (side: PromptSide): boolean => side.idea === undefined || side.change.old !== '' || side.change.new !== '';
+
 /** A file's text as last looked at: null when the file is gone, undefined when it could not be read. */
 export type PromptTexts = ReadonlyMap<string, string | null | undefined>;
 
@@ -85,9 +90,13 @@ export function entryIsGone(entry: PromptEntry, texts: PromptTexts): boolean {
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string';
+const isIdea = (value: unknown): boolean => {
+  const idea = value as PromptIdea | null;
+  return typeof idea === 'object' && idea !== null && [idea.goal, idea.friction, idea.change, idea.saves].every(isText);
+};
 const isSide = (value: unknown): boolean => {
   const side = value as PromptSide | null;
-  return typeof side === 'object' && side !== null && isText(side.source) && isText(side.order) && [side.path, side.real, side.blocked].every((one) => one === undefined || isText(one)) && isText(side.change?.old) && isText(side.change?.new);
+  return typeof side === 'object' && side !== null && isText(side.source) && isText(side.order) && [side.path, side.real, side.blocked].every((one) => one === undefined || isText(one)) && isText(side.change?.old) && isText(side.change?.new) && (side.idea === undefined || isIdea(side.idea));
 };
 const isWritten = (value: unknown): boolean => {
   const written = value as PromptWritten | null;
@@ -111,9 +120,9 @@ export function entryParse(text: string): PromptEntry | undefined {
   return [entry.first, entry.last, entry.times].every(Number.isFinite) && isText(entry.why) ? entry : undefined;
 }
 
-/** Newest first, the open ones above the closed. */
+/** Newest first, the open ones above the closed; of one moment by id, which ranks a reflection's suggestions. */
 export const entriesSorted = (entries: readonly PromptEntry[]): PromptEntry[] =>
-  [...entries].sort((a, b) => Number(b.state === 'open') - Number(a.state === 'open') || b.last - a.last);
+  [...entries].sort((a, b) => Number(b.state === 'open') - Number(a.state === 'open') || b.last - a.last || (a.id < b.id ? -1 : 1));
 
 /** The entries that leave the list: closed long ago, or past the cap, oldest closed first. */
 export function entriesStale(entries: readonly PromptEntry[], now: number): PromptEntry[] {

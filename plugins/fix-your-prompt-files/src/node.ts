@@ -1,4 +1,4 @@
-import type { PromptSideName } from '../contract';
+import type { PromptSide, PromptSideName } from '../contract';
 import { widthOf } from './text';
 
 // A drawing as plain data: src/ words and measures it, the hooks module turns it into the surface's own elements.
@@ -13,7 +13,8 @@ export type Press =
   | { does: 'list' };
 
 /** What a press had on screen: the file and the words. Nothing else may be written or handed over by it. */
-export type Drawn = { path: string; old: string; new: string };
+export type Drawn = { path: string; old: string; new: string; /** A suggestion's change in plain words. */ said?: string };
+export const sideDrawn = (side: PromptSide): Drawn => ({ path: side.path ?? '', old: side.change.old, new: side.change.new, ...(side.idea === undefined ? {} : { said: side.idea.change }) });
 
 export type Span = { text: string; color?: string; isBold?: boolean; isDim?: boolean; isStruck?: boolean };
 export type PressPart = {

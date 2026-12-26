@@ -3,20 +3,20 @@ import type { EngineInterface, Register, RenderElement } from 'claude-code';
 import type { PromptCall, PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
 import { changeCheck, pressApply, pressHand, type PressAsk, type Report } from '../src/apply';
 import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, statesQuote, type PromptFinding } from '../src/entries';
-import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '../src/list';
+import { cardRows, ideaRows, listParts, listText, quietRows, quietText, seenParts } from '../src/list';
 import { ENV, resolveOptions } from '../src/options';
 import { isPress, pressKey, type Press, type Row, type Span } from '../src/node';
 import { endFlush, levelRow, onScreen, pluginLogDir, PluginLogQueue, type FlushResult, type PluginLogIo, type PluginLogLevel } from '../src/plugin-log';
 import { checkKey, drawnKeys, fixLabel, KEYS, letterPress, listKeyKept, noticeKeys, noticeOf, undoPress } from '../src/notice';
-import { pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
+import { isScratch, pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
 import { entryChange, entryRead, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
-import { agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, handText, IMPROVE_ANSWER, IMPROVE_TOOL, LOOK_LINE, TOOLS } from '../src/tools';
+import { agentIdeasLine, agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, handText, ideasOf, isReflectStep, LOOK_LINE, lostAnswer, REFLECT_LINE, REFLECT_TOOL, reflectAnswer, TOOLS } from '../src/tools';
 import { VERSION } from '../src/version';
 
-// Thin adapter: what is said, measured and decided lives in src/. The model reports through two tools; a finding becomes
+// Thin adapter: what is said, measured and decided lives in src/. The model reports through two tools, a conflict as it meets one and a reflection on finished work; each finding becomes
 // one JSON file in the list directory every chat on the machine shares, and shows here: a new conflict as the notice
-// until it is dismissed, one met again after a dismiss and a bad wording as one quiet line. A conflict's row of the transcript is one line,
+// until it is dismissed, one met again after a dismiss and a reflection as one quiet line. A conflict's row of the transcript is one line,
 // its two orders in it only where there was no screen for a notice. Nothing is written to a prompt file but by a
 // press on the button that stands under the whole change; a change it cannot write is handed to Claude, by a press too.
 
@@ -48,6 +48,8 @@ type State = {
   home?: string;
   config?: string;
   cwd: string;
+  /** The machine's own temporary folder. */
+  temporary?: string;
   /** Rows the band above the prompt was last given. */
   bandRows: number;
   /** The buttons now drawn above the prompt, by letter: what `ctrl+x` and a letter presses. */
@@ -61,12 +63,17 @@ type State = {
   loaded: Set<string>;
   /** The agents ('' for the main chat) whose request already carries the look line. */
   looked: Set<string>;
-  /** Whether each loop's own list of tools holds the flag tool, by agent ('' for the main chat), as last answered. */
+  /** Whether each loop's own list of tools holds a tool of the plugin, by `{tool} {agent}` (no agent for the main chat), as last answered. */
   offered: Map<string, boolean>;
+  /** Each loop's piece of work: its tool results so far, whether the reflect line is due, whether it was reflected on. */
+  steps: Map<string, { count: number; isDue: boolean; isDone: boolean }>;
   /** Entries handed over whose prompt the chat has not taken yet. */
   handing: Set<PromptEntry>;
   /** Lines the main chat is owed, sent with its next tool result or prompt. */
   owed: string[];
+  /** Suggestions of sub-agents the main chat is still to be told, and the ids of those it was. */
+  ideas: PromptEntry[];
+  told: Set<string>;
   /** The rows of each listed change that a window of the list has shown, since it was last opened. */
   seen: Map<string, Set<number>>;
   /** The undo presses of the changes this chat wrote: each was on screen, all of it, before it was written. */
@@ -245,11 +252,11 @@ async function agentType(st: State, $: EngineInterface, agentId: string): Promis
 }
 
 /** Files a tool call's finding and shows it; resolves the entry and whether it was listed before. */
-async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, call: { id: string; agentId?: string; isInteractive: boolean }): Promise<{ entry: PromptEntry; isRepeat: boolean }> {
+async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, call: { id: string; agentId?: string; isInteractive: boolean; now: number; rank?: number }): Promise<{ entry: PromptEntry; isRepeat: boolean }> {
   const places = await promptPlaces(st, $), sides: PromptFinding['sides'] = {};
   for (const name of SIDE_NAMES) { const side = raw.sides[name]; if (side !== undefined) sides[name] = await sideFound(st, $, side, places); }
   const finding: PromptFinding = { ...raw, sides, ...(call.agentId === undefined ? {} : { agent: await agentType(st, $, call.agentId) }) };
-  const now = await $.clock.now(), files = filesOf($), met = entryMet(await listRead(st, $), finding);
+  const { now, rank = 0 } = call, files = filesOf($), met = entryMet(await listRead(st, $), finding);
   let entry: PromptEntry | undefined;
   if (met !== undefined) {
     let isStillMet = false;
@@ -264,12 +271,15 @@ async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, ca
   }
   const isNew = entry === undefined;
   if (entry === undefined) {
-    const made = entryNew(`${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, finding, now);
+    const made = entryNew(`${now.toString(36)}-${rank.toString().padStart(2, '0')}${Math.random().toString(36).slice(2, 8)}`, finding, now);
     await entryChange(files, st.listDir, made.id, (disk) => (disk === undefined ? made : undefined));
     entry = made;
   }
   await entryShow($, entry);
-  await update($, CALLS, (calls) => ({ ...calls, [call.id]: { id: entry.id, hasScreen: call.isInteractive } }));
+  await update($, CALLS, (calls) => {
+    const filed = calls[call.id], { id } = entry!;
+    return { ...calls, [call.id]: filed === undefined ? { id, hasScreen: call.isInteractive } : { ...filed, more: [...(filed.more ?? []), id] } };
+  });
   await checksRefresh(st, $, entry);
   plog(st, $, 'info', isNew ? 'entry-new' : 'entry-again', `a ${entry.kind} was reported`, 'findingFile', { id: entry.id, kind: entry.kind, times: entry.times, agent: entry.agent, hasFiles: SIDE_NAMES.map((name) => entry.sides[name]?.path !== undefined || entry.sides[name] === undefined) });
   if (!call.isInteractive) return { entry, isRepeat: !isNew };
@@ -282,12 +292,45 @@ async function findingFile(st: State, $: EngineInterface, raw: PromptFinding, ca
       const path = (side: PromptSide | undefined) => (side?.path === undefined ? side?.source ?? '' : pathText(side.path, st));
       $.ui.notify(`Two prompts order opposite things. Followed ${path(entry.sides.followed)}, ignored ${path(entry.sides.ignored)}.`, { title: 'Two prompts disagree' }).catch((error: unknown) => fault(st, $, 'info', 'notify-failed', 'findingFile', error, 'the notification was not sent'));
     }
-  } else {
-    const { id } = entry, text = quietText(entry, !isNew && met?.isOther === true, (one) => pathText(one, st));
-    await quietAdd($, id, text);
-  }
+  } else if (entry.kind === 'conflict') await quietAdd($, entry.id, quietText(entry, !isNew && met?.isOther === true, pathOf(st)));
   return { entry, isRepeat: !isNew };
 }
+
+/** Files a reflection's suggestions, those about throwaway files left out; resolves what the model is told. */
+async function reflectionFile(st: State, $: EngineInterface, ideas: readonly PromptFinding[], call: { id: string; agentId?: string; isInteractive: boolean }): Promise<string> {
+  const now = await $.clock.now(), places = { cwd: st.cwd, loaded: [...st.loaded] }, kept: PromptEntry[] = [], scratch: string[] = [];
+  for (const [rank, idea] of ideas.entries()) {
+    const { source } = idea.sides.wording!;
+    if (isScratch(source, places, st.temporary)) { scratch.push(source); continue; }
+    const { entry } = await findingFile(st, $, idea, { ...call, now, rank });
+    if (!kept.some((one) => one.id === entry.id)) kept.push(entry);
+  }
+  if (scratch.length > 0) plog(st, $, 'info', 'suggestion-refused', `${scratch.length} suggestion(s) about a throwaway file were not kept`, 'reflectionFile', { files: scratch });
+  const [first] = kept;
+  if (first !== undefined && call.isInteractive) await quietAdd($, first.id, quietText(first, false, pathOf(st), kept.length));
+  if (call.agentId !== undefined) for (const entry of kept) if (!st.told.has(entry.id)) { st.told.add(entry.id); st.ideas.push(entry); }
+  return reflectAnswer({ isKept: first !== undefined, isAgent: call.agentId !== undefined, scratch });
+}
+
+/** What the main chat is owed, taken: from here on it has been told. */
+function owedTake(st: State): string[] {
+  const ideas = st.ideas.splice(0);
+  return [...st.owed.splice(0), ...(ideas.length === 0 ? [] : [agentIdeasLine(ideas)])];
+}
+
+/** Counts one tool result of a loop's work; true when the reflect line goes with it. */
+function reflectDue(st: State, who: string, canCarry: boolean): boolean {
+  const work = st.steps.get(who) ?? { count: 0, isDue: false, isDone: false };
+  st.steps.set(who, work);
+  work.count += 1;
+  if (isReflectStep(work.count)) work.isDue = true;
+  if (!work.isDue || work.isDone || !canCarry || !isOffered(st, REFLECT_TOOL, who)) return false;
+  work.isDue = false;
+  return true;
+}
+
+/** Whether a loop can call a tool of the plugin. A sub-agent never asked about (a fork keeps its parent's list) counts as one that cannot; the main chat as one that can. */
+const isOffered = (st: State, tool: string, who: string): boolean => st.offered.get(`${tool} ${who}`) ?? who === '';
 
 // ---- presses -------------------------------------------------------------------------------------------------------------
 
@@ -459,13 +502,14 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
 export const register: Register = (on, options) => {
-  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: drawnKeys(), hasListKey: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
+  const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: drawnKeys(), hasListKey: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), steps: new Map(), ideas: [], told: new Set(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
     try {
-      const home = await $.env.get('HOME') ?? await $.env.get('USERPROFILE'), config = await $.env.get('CLAUDE_CONFIG_DIR');
+      const home = await $.env.get('HOME') ?? await $.env.get('USERPROFILE'), config = await $.env.get('CLAUDE_CONFIG_DIR'), temporary = await $.env.get('TMPDIR');
       if (home !== undefined) st.home = home.replace(/\/+$/, '');
       st.cwd = e.cwd;
+      if (temporary !== undefined) st.temporary = temporary;
       if (config !== undefined && config !== '') st.config = config; else if (st.home !== undefined) st.config = `${st.home}/.claude`;
       const { listDir, errors } = resolveOptions(options as Readonly<Record<string, unknown>>, { [ENV.listDir]: await $.env.get('FIX_YOUR_PROMPT_FILES_LIST_DIR') }, st.home);
       for (const error of errors) fault(st, $, 'error', 'list-dir-refused', 'session.start', error, listDir === undefined ? 'the list directory is refused' : `the list directory is refused, ${listDir} is used instead`);
@@ -473,7 +517,7 @@ export const register: Register = (on, options) => {
       if (listDir === undefined) throw new Error('no home folder to keep the list under');
       st.listDir = listDir;
       await toolsRegister(st, $, 'session.start');
-      await $.command.register({ name: COMMAND, description: 'The prompt conflicts and better words Claude has met, with a fix for each' });
+      await $.command.register({ name: COMMAND, description: 'The prompt conflicts and suggested changes Claude has met, with a fix for each' });
       await inTurn(st, () => listRead(st, $));
       // A reload of the code keeps what the host holds of this chat and drops the list key with the module.
       if (listKeyKept(Object.values(await read($, CALLS)).map(callOf), await read($, ENTRIES))) st.hasListKey = true;
@@ -509,46 +553,61 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     st.looked.delete('');
-    const owed = st.owed.splice(0);
+    // What a background agent, a plugin or the person adds to running work goes on with it.
+    if (e.turnId === undefined && e.origin.kind !== 'task-notification' && e.origin.kind !== 'plugin') st.steps.delete('');
+    const owed = owedTake(st);
     if ((await read($, QUIET)).length > 0) await update($, QUIET, () => []);
     return next(owed.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...owed] });
   }).catch((_$, e, next) => next(e));
 
-  for (const tool of [FLAG_TOOL, IMPROVE_TOOL]) {
+  for (const tool of [FLAG_TOOL, REFLECT_TOOL]) {
     on('tool.run', { tool: tool as 'mcp__fix-your-prompt-files__flag' }, async ($, e) => {
-      const call = e as unknown as { tool_use_id: string; agentId?: string }, finding = findingOf(tool, e);
+      const { tool_use_id: id, agentId } = e as unknown as { tool_use_id: string; agentId?: string }, by = agentId === undefined ? {} : { agentId };
+      if (tool === REFLECT_TOOL) {
+        const ideas = ideasOf(e);
+        if (ideas === undefined) return { deny: 'A reflection needs the goal, the friction, and for each suggestion its prompt, the change and what it would have saved.' };
+        const isInteractive = (await $.session.surfaces()).length > 0;
+        const text = await inTurn(st, () => reflectionFile(st, $, ideas, { id, isInteractive, ...by }));
+        const work = st.steps.get(agentId ?? '');
+        st.steps.set(agentId ?? '', { count: work?.count ?? 0, isDue: false, isDone: true });
+        return { result: text, content: [{ type: 'text', text }] };
+      }
+      const finding = findingOf(e);
       if (finding === undefined) return { deny: 'A source or an order is empty: name both files and quote both orders.' };
       const isInteractive = (await $.session.surfaces()).length > 0;
-      const { entry, isRepeat } = await inTurn(st, () => findingFile(st, $, finding, { id: call.tool_use_id, isInteractive, ...(call.agentId === undefined ? {} : { agentId: call.agentId }) }));
-      if (!isInteractive && call.agentId !== undefined && entry.kind === 'conflict') st.owed.push(agentLine(entry));
-      const { text } = tool === FLAG_TOOL ? flagAnswer({ isRepeat: isRepeat && entry.isSeen, isInteractive }) : { text: IMPROVE_ANSWER };
+      const { entry, isRepeat } = await inTurn(st, async () => findingFile(st, $, finding, { id, isInteractive, now: await $.clock.now(), ...by }));
+      if (!isInteractive && agentId !== undefined) st.owed.push(agentLine(entry));
+      const { text } = flagAnswer({ isRepeat: isRepeat && entry.isSeen, isInteractive });
       return { result: text, content: [{ type: 'text', text }] };
     }).catch(($, _e, next) => {
-      const text = 'The list could not be written. Open your final reply with what you meant to report: the prompts, what each orders, the one you followed, the change that would mend it.';
+      const text = lostAnswer(tool);
       fault(st, $, 'error', 'finding-lost', 'tool.run', next.error, 'a reported prompt problem could not be put on the list; Claude is told to say it in its reply');
       return { result: text, content: [{ type: 'text', text }] };
     });
   }
 
-  // A loop whose list leaves the flag tool out (an agent with a fixed tool list) cannot act on the look line. The list
+  // A loop whose list leaves a tool out (an agent with a fixed tool list) cannot act on the line that names it. The list
   // is only read here, never changed.
-  on('tool.offer', { tool: FLAG_TOOL as 'mcp__fix-your-prompt-files__flag' }, async (_$, e, next) => {
-    const out = await next(e);
-    if (e.for === 'list') st.offered.set(e.agentId ?? '', out.isOffered);
-    return out;
-  }).catch((_$, e, next) => next(e));
+  for (const tool of [FLAG_TOOL, REFLECT_TOOL]) {
+    on('tool.offer', { tool: tool as 'mcp__fix-your-prompt-files__flag' }, async (_$, e, next) => {
+      const out = await next(e);
+      if (e.for === 'list') st.offered.set(`${tool} ${e.agentId ?? ''}`, out.isOffered);
+      return out;
+    }).catch((_$, e, next) => next(e));
+  }
 
   // The first tool result of each request carries the look line, so a conflict is weighed before anything is written; the
-  // main chat's results also carry what it is owed.
+  // main chat's results also carry what it is owed. Work of several steps gets the reflect line on its way.
   on('tool.call', async ($, e, next) => {
     const result = await next(e), who = e.agentId ?? '';
-    const lines = who === '' ? st.owed.splice(0) : [];
+    const isOwn = e.tool === FLAG_TOOL || e.tool === REFLECT_TOOL, lines = who === '' ? owedTake(st) : [];
+    const isAsked = !isOwn && reflectDue(st, who, result.deny === undefined && result.isError !== true);
     // What is owed rides a refused or failed call too, the error kept whole: a final reply may follow it.
     if (result.deny !== undefined) return lines.length === 0 ? result : { ...result, deny: [result.deny, ...lines].join('\n\n') };
     if (result.isError === true) return lines.length === 0 ? result : { ...result, context: [...(result.context ?? []), ...lines] };
     if (e.tool === FLAG_TOOL) st.looked.add(who);
-    // A sub-agent never asked about (a fork keeps its parent's list) gets none; the main chat does.
-    else if (!st.looked.has(who) && e.tool !== IMPROVE_TOOL && (st.offered.get(who) ?? who === '')) { st.looked.add(who); lines.push(LOOK_LINE); }
+    else if (!st.looked.has(who) && !isOwn && isOffered(st, FLAG_TOOL, who)) { st.looked.add(who); lines.push(LOOK_LINE); }
+    if (isAsked) lines.push(REFLECT_LINE);
     if (lines.length === 0) return result;
     plog(st, $, 'debug', 'model-told', `${lines.length} line(s) beside a ${e.tool} result`, 'tool.call', { agent: e.agentId });
     return { ...result, context: [...(result.context ?? []), ...lines] };
@@ -633,18 +692,18 @@ export const register: Register = (on, options) => {
   }).catch((_$, e, next) => next(e));
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    if (e.props.tool !== FLAG_TOOL && e.props.tool !== IMPROVE_TOOL) return next(e);
+    if (e.props.tool !== FLAG_TOOL && e.props.tool !== REFLECT_TOOL) return next(e);
     const card = await cardOf($, e.props.tool_use_id);
     if (card === undefined) return next(e);
-    const ui = $.ui.resolve(e), { Box } = ui;
-    return <Box flexDirection="column" marginTop={1}>{rowsDrawn(st, $, ui, cardRows(card.entry, (e.viewport?.columns ?? FALLBACK_COLUMNS) - 4, pathOf(st), card.hasScreen), false)}</Box>;
+    const ui = $.ui.resolve(e), { Box } = ui, columns = (e.viewport?.columns ?? FALLBACK_COLUMNS) - 4;
+    return <Box flexDirection="column" marginTop={1}>{rowsDrawn(st, $, ui, e.props.tool === REFLECT_TOOL ? ideaRows([card.entry, ...card.more], columns, pathOf(st)) : cardRows(card.entry, columns, pathOf(st), card.hasScreen), false)}</Box>;
   }).catch(($, e, next) => {
     fault(st, $, 'warning', 'draw-failed', 'ui.render', next.error, 'drawing the call in the transcript failed');
     return next(e);
   });
 
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    if ((e.props.tool !== FLAG_TOOL && e.props.tool !== IMPROVE_TOOL) || (await cardOf($, e.props.tool_use_id)) === undefined) return next(e);
+    if ((e.props.tool !== FLAG_TOOL && e.props.tool !== REFLECT_TOOL) || (await cardOf($, e.props.tool_use_id)) === undefined) return next(e);
     const { Box } = $.ui.resolve(e);
     return <Box display="none" />;
   });
@@ -663,11 +722,12 @@ export const register: Register = (on, options) => {
   });
 };
 
-/** What a flag call filed. 0.1.1 filed the bare id, and the host's values outlive the reload that brings this version in. */
+/** What a call filed. 0.1.1 filed the bare id, and the host's values outlive the reload that brings this version in. */
 const callOf = (filed: PromptCall | string): PromptCall => (typeof filed === 'string' ? { id: filed, hasScreen: false } : filed);
 
-async function cardOf($: EngineInterface, id: string): Promise<{ entry: PromptEntry; hasScreen: boolean } | undefined> {
+async function cardOf($: EngineInterface, id: string): Promise<{ entry: PromptEntry; more: PromptEntry[]; hasScreen: boolean } | undefined> {
   const filed = (await read($, CALLS))[id], call = filed === undefined ? undefined : callOf(filed);
-  const entry = call === undefined ? undefined : (await read($, ENTRIES)).find((one) => one.id === call.id);
-  return call === undefined || entry === undefined ? undefined : { entry, hasScreen: call.hasScreen };
+  if (call === undefined) return undefined;
+  const entries = await read($, ENTRIES), [entry, ...more] = [call.id, ...(call.more ?? [])].flatMap((id) => entries.find((one) => one.id === id) ?? []);
+  return entry === undefined ? undefined : { entry, more, hasScreen: call.hasScreen };
 }

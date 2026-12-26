@@ -1,7 +1,7 @@
 {
   "name": "fix-your-prompt-files",
   "version": "0.1.1",
-  "description": "When two of your loaded prompt files (CLAUDE.md, rules, commands, skills, agents, memories) order opposite things, a short notice above the prompt shows both orders, the one Claude followed and why, with a fix for each side that one press writes and one press undoes. Badly worded prompts get better words, quietly.",
+  "description": "When two of your loaded prompt files (CLAUDE.md, rules, commands, skills, agents, memories) order opposite things, a short notice above the prompt shows both orders, the one Claude followed and why, with a fix for each side that one press writes and one press undoes. After longer work Claude also says, quietly, which prompts slowed it down and what to change in them.",
   "license": "MIT",
   "author": {
     "name": "Reza · Professor",
@@ -14,7 +14,7 @@
   "userConfig": {
     "listDir": {
       "type": "string",
-      "title": "listDir: where the list of conflicts and better words is kept",
+      "title": "listDir: where the list of conflicts and suggested changes is kept",
       "description": "One small JSON file per entry, shared by every chat on this machine and never sent anywhere. A leading ~ is your home directory; give an absolute path.",
       "default": "~/.local/state/fix-your-prompt-files/list"
     }

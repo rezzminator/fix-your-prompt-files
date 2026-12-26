@@ -1,5 +1,5 @@
 import type { PromptCheck, PromptEntry, PromptSideName } from '../contract';
-import { SIDE_NAMES } from './entries';
+import { hasWords, SIDE_NAMES } from './entries';
 import { changeRows } from './marked';
 import { isPress, rowWidth, type Row, type Span } from './node';
 import { barred, button, entryRows, fileNames, KEYS, NARROW, roomOf, shortPath, sideRows, sideTitle, type PathOf, type Tone } from './notice';
@@ -8,7 +8,8 @@ import { ageText, cutEnd, cutRows, cutStart, cutWords, oneLine, widthOf, wrap } 
 // The list in one line an entry: the band's quiet line, the pane's rows, an opened entry, the transcript's card, and the
 // text a run with no screen prints.
 
-const NAMES: Record<PromptSideName, string> = { followed: 'followed', ignored: 'ignored', wording: 'better words' };
+const NAMES: Record<Exclude<PromptSideName, 'wording'>, string> = { followed: 'followed', ignored: 'ignored' };
+const SUGGESTED = 'Suggested change';
 
 /** The entry's files, short: `speedup.md × life-cycle.md`. */
 export const entryFiles = (entry: PromptEntry, pathOf: PathOf): string => Object.values(fileNames(entry, pathOf)).join(' × ');
@@ -17,10 +18,10 @@ export const stateText = (entry: PromptEntry): string => (entry.state === 'open'
 
 const toneOf = (entry: PromptEntry): Tone => (entry.state === 'gone' || entry.moved === true ? 'inactive' : entry.state === 'fixed' ? 'success' : entry.kind === 'wording' || entry.state === 'handed' ? 'suggestion' : 'warning');
 
-/** One quiet line above the prompt: a conflict met again, or better words for one prompt. A narrow window takes more. */
+/** One quiet line above the prompt: a conflict met again, or a suggested change to a prompt. A narrow window takes more. */
 export function quietRows(entry: PromptEntry, text: string, columns: number, hasKey: boolean): Row[] {
   const tone: Tone = entry.kind === 'wording' ? 'suggestion' : 'warning';
-  const title: Span = { text: entry.kind === 'wording' ? 'Better words' : 'Prompts disagree again', color: tone, isBold: true };
+  const title: Span = { text: entry.kind === 'wording' ? SUGGESTED : 'Prompts disagree again', color: tone, isBold: true };
   const room = columns - 2, clear = button('clear', { does: 'hush', id: entry.id }, hasKey ? KEYS.leave : undefined, room), taken = 2 + 7 + (hasKey ? 3 : 0);
   const open = { does: 'open', id: entry.id } as const, left = room - widthOf(title.text) - 2 - taken;
   // A conflict's two files are never cut away: the line goes on to a second one.
@@ -29,10 +30,13 @@ export function quietRows(entry: PromptEntry, text: string, columns: number, has
   return barred([[{ press: open, spans: [title] }], ...lines.slice(0, -1).map((line): Row => [{ text: line }]), [{ text: lines.at(-1)! }, { text: '  ' }, clear]], tone);
 }
 
-/** What a quiet line says: what is met again and which side won this time. */
-export function quietText(entry: PromptEntry, isOther: boolean, pathOf: PathOf): string {
+/** What a suggestion asks for, in one line; an earlier version filed only what the words cost. */
+const ideaText = (entry: PromptEntry): string => oneLine(entry.sides.wording!.idea?.change ?? entry.sides.wording!.order);
+
+/** What a quiet line says: what is met again and which side won this time; or the first suggestion of `of`. */
+export function quietText(entry: PromptEntry, isOther: boolean, pathOf: PathOf, of = 1): string {
   const names = fileNames(entry, pathOf);
-  if (entry.kind === 'wording') return `${names.wording} · ${oneLine(entry.sides.wording!.order)}`;
+  if (entry.kind === 'wording') return `${of > 1 ? `1 of ${of}: ` : ''}${names.wording} · ${ideaText(entry)}`;
   return `${isOther ? 'the other way: ' : ''}${names.followed} won over ${names.ignored}`;
 }
 
@@ -48,7 +52,7 @@ function paneHint(input: ListInput): string {
   return input.entries.some((entry) => entry.id === input.open) ? `click, or ${keys}, then the letter` : `click an entry, or ${keys}, then tab and enter`;
 }
 
-const EMPTY = 'No conflict and no bad wording met yet. Both show up here by themselves as Claude works.';
+const EMPTY = 'No conflict and no suggested change yet. Both show up here by themselves as Claude works.';
 
 const unreadText = (unread: number): string => `${unread} list ${unread === 1 ? 'entry' : 'entries'} could not be read; the plugin log names ${unread === 1 ? 'it' : 'them'}.`;
 
@@ -104,9 +108,9 @@ function openedParts(entry: PromptEntry, input: ListInput): ListPart[] {
 }
 
 /** The call's card in the transcript, with its true state now. A conflict is one line where there was a screen for its notice,
- * which holds the orders; else the card holds each side's order in two rows. Better words keep their whole card. */
+ * which holds the orders; else the card holds each side's order in two rows. A suggestion an earlier version filed keeps its whole card. */
 export function cardRows(entry: PromptEntry, columns: number, pathOf: PathOf, hasScreen: boolean): Row[] {
-  const room = roomOf(columns), tone = toneOf(entry), title: Span = { text: entry.kind === 'wording' ? 'Better words' : 'Two prompts disagree', color: tone, isBold: true };
+  const room = roomOf(columns), tone = toneOf(entry), title: Span = { text: entry.kind === 'wording' ? SUGGESTED : 'Two prompts disagree', color: tone, isBold: true };
   const left = room - widthOf(title.text) - 2, state = stateText(entry);
   const open = { does: 'open', id: entry.id } as const, wording = entry.sides.wording;
   if (wording === undefined && hasScreen) {
@@ -122,16 +126,27 @@ export function cardRows(entry: PromptEntry, columns: number, pathOf: PathOf, ha
   return barred(rows, tone);
 }
 
+/** A reflection's card: one line a suggestion, which opens it. The whole of each stands in the list. */
+export function ideaRows(entries: readonly PromptEntry[], columns: number, pathOf: PathOf): Row[] {
+  const room = roomOf(columns);
+  return barred([[{ text: cutWords(`${SUGGESTED}${entries.length === 1 ? '' : 's'}`, room), color: 'suggestion', isBold: true }], ...entries.map((entry): Row => {
+    const isOpen = entry.state === 'open';
+    return [{ press: { does: 'open', id: entry.id }, spans: [{ text: cutWords(`${quietText(entry, false, pathOf)}${isOpen ? '' : ` · ${stateText(entry)}`}`, room), ...(isOpen ? {} : { isDim: true }) }] }];
+  })], 'suggestion');
+}
+
 /** The list as text, for a run with no screen. */
 export function listText(entries: readonly PromptEntry[], pathOf: PathOf, now: number, unread: number): string {
   const open = entries.filter((entry) => entry.state === 'open'), warning = unread === 0 ? [] : [unreadText(unread)];
   if (open.length === 0) return [...warning, ...(entries.length > 0 ? [`Nothing open; ${entries.length} closed.`] : unread === 0 ? [EMPTY] : [])].join('\n\n');
   return [...warning, ...open.map((entry) => {
-    const head = `${entry.kind === 'conflict' ? 'Two prompts disagree' : 'Better words'} · met ${entry.times} time${entry.times === 1 ? '' : 's'}, last ${ageText(entry.last, now)} ago`.replace('last now ago', 'just now');
+    const head = `${entry.kind === 'conflict' ? 'Two prompts disagree' : SUGGESTED} · met ${entry.times} time${entry.times === 1 ? '' : 's'}, last ${ageText(entry.last, now)} ago`.replace('last now ago', 'just now');
     const sides = SIDE_NAMES.flatMap((name) => {
       const side = entry.sides[name];
       if (side === undefined) return [];
-      return [`  ${NAMES[name]}: ${sideTitle(side, pathOf)}: ${name === 'wording' ? oneLine(side.order) : `“${oneLine(side.order)}”`}`, `    - ${oneLine(side.change.old)}`, `    + ${oneLine(side.change.new)}`];
+      const words = hasWords(side) ? [`    - ${oneLine(side.change.old)}`, `    + ${oneLine(side.change.new)}`] : [];
+      if (name === 'wording') return [`  ${sideTitle(side, pathOf)}: ${ideaText(entry)}`, ...(side.idea === undefined ? [] : [`    It would have saved: ${oneLine(side.idea.saves)}`]), ...words];
+      return [`  ${NAMES[name]}: ${sideTitle(side, pathOf)}: “${oneLine(side.order)}”`, ...words];
     });
     return [head, ...sides].join('\n');
   })].join('\n\n');

@@ -1,7 +1,7 @@
 import type { PromptCall, PromptCheck, PromptEntry, PromptSide, PromptSideName } from '../contract';
-import { SIDE_NAMES } from './entries';
+import { hasWords, isPlain, SIDE_NAMES } from './entries';
 import { changeRows } from './marked';
-import { isPress, rowWidth, type Press, type PressPart, type Row, type Span } from './node';
+import { isPress, rowWidth, sideDrawn, type Press, type PressPart, type Row, type Span } from './node';
 import { isPluginCopy } from './prompt-files';
 import { cutRows, cutStart, cutWords, drawable, oneLine, widthOf, wrap } from './text';
 
@@ -153,16 +153,19 @@ export function fixLabel(entry: PromptEntry, name: PromptSideName, isHanded: boo
   return name === 'wording' ? `${words[0]!.toUpperCase()}${words.slice(1)}` : `${name === 'ignored' ? 'Yes' : 'No'}, ${words}`;
 }
 
+/** A side's exact words, marked; none for a suggestion in plain words alone. */
+const wordRows = (side: PromptSide, width: number): Row[] => (hasWords(side) ? changeRows(side.change, width) : []);
+
 /** The button that settles one side, written here or handed to Claude, and its change; without the change's words it only turns to them. */
 function fixRows(input: Drawing, name: PromptSideName, isChange: boolean): Row[] {
   const { entry, columns } = input, side = entry.sides[name]!, check = input.checks[checkKey(entry.id, name)], room = roomOf(columns), file = fileNames(entry, input.pathOf)[name]!, hotkey = KEYS[name];
   if (!isChange) return packed([button('See the fix…', { does: 'turn', id: entry.id, side: name }, hotkey, room), { text: cutStart(file, Math.max(8, room - 20)), isDim: true }], room);
   // A side not looked at yet keeps its write button: the press looks for itself.
-  const isHanded = side.path === undefined || check?.isReady === false, label = fixLabel(entry, name, isHanded, input.pathOf);
-  const press: Press = { does: isHanded ? 'hand' : 'write', id: entry.id, side: name, drawn: { path: side.path ?? '', old: side.change.old, new: side.change.new } };
-  // Better words have no label column to stand under.
+  const isHanded = side.path === undefined || isPlain(side) || check?.isReady === false, label = fixLabel(entry, name, isHanded, input.pathOf);
+  const press: Press = { does: isHanded ? 'hand' : 'write', id: entry.id, side: name, drawn: sideDrawn(side) };
+  // A suggestion has no label column to stand under.
   const width = name === 'wording' ? room : textRoom(columns);
-  const change = [...changeRows(side.change, width), ...(check?.isReady === false ? dimRows(`cannot be written here: ${check.why}`, width) : [])];
+  const change = [...wordRows(side, width), ...(check?.isReady === false ? dimRows(`cannot be written here: ${check.why}`, width) : [])];
   return [[{ ...button(label, press, hotkey, room), below: change.length }], ...(name === 'wording' ? change : indented(change, columns))];
 }
 
@@ -188,14 +191,18 @@ function conflictRows(input: Drawing, cut: Cut): Row[] {
   return [...titleRows(input, cut.isTight === true), ...air, ...sideRows(input, 'followed', cut), ...air, ...sideRows(input, 'ignored', cut), ...fixes];
 }
 
-/** Better words for one prompt, as the list's opened entry shows them. */
+/** A suggested change to one prompt, as the list's opened entry shows it. */
 function wordingRows(input: Drawing): Row[] {
-  const { entry, columns } = input, side = entry.sides.wording!, room = roomOf(columns), title: Span = { text: 'Better words', color: 'suggestion', isBold: true };
+  const { entry, columns } = input, side = entry.sides.wording!, room = roomOf(columns), title: Span = { text: 'Suggested change', color: 'suggestion', isBold: true };
   const file = fileOf(input, 'wording'), left = room - widthOf(title.text) - 2;
+  const { idea } = side, plain = wrap(oneLine(idea?.change ?? side.order), room).map((text): Row => [{ text }]);
+  const said = idea === undefined ? plain : [...plain, ...dimRows(`It would have saved: ${oneLine(idea.saves)}`, room), ...dimRows(`Met in: ${oneLine(idea.goal)}`, room), ...dimRows(`What happened: ${oneLine(idea.friction)}`, room)];
+  // The plain words are part of what a press hands over: a list shows them before it acts.
+  const fix = (): Row[] => { const [head, ...rest] = fixRows(input, 'wording', true); return [head!.map((part) => (idea !== undefined && isPress(part) ? { ...part, above: said.length } : part)), ...rest]; };
   return [
     [title, { text: `  ${cutStart(file, left)}`, isBold: true }],
-    ...wrap(oneLine(side.order), room).map((text): Row => [{ text }]),
-    ...(entry.state === 'open' ? fixRows(input, 'wording', true) : [...dimRows(stateLine(entry), room), ...changeRows(side.change, textRoom(columns))]),
+    ...said,
+    ...(entry.state === 'open' ? fix() : [...dimRows(stateLine(entry), room), ...wordRows(side, textRoom(columns))]),
   ];
 }
 

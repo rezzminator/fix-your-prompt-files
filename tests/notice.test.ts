@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PromptCheck, PromptEntry } from '../plugins/fix-your-prompt-files/contract';
-import { cardRows, listParts, quietRows, quietText, seenParts } from '../plugins/fix-your-prompt-files/src/list';
+import { cardRows, listParts, listText, quietRows, quietText, seenParts } from '../plugins/fix-your-prompt-files/src/list';
 import { changeParts, changeRows } from '../plugins/fix-your-prompt-files/src/marked';
 import { isPress, rowWidth, type Row } from '../plugins/fix-your-prompt-files/src/node';
 import { drawnKeys, fileNames, letterPress, listKeyKept, noticeKeys, noticeOf, undoPress, type NoticeInput } from '../plugins/fix-your-prompt-files/src/notice';
@@ -216,7 +216,7 @@ describe('the other places', () => {
   it.each([
     ['met again', quietRows(entry(), quietText(entry(), false, pathOf), 150, true), ['▎ Prompts disagree again  size-report.md won over CLAUDE.md  q:  clear']],
     ['the other way', quietRows(entry(), quietText(entry(), true, pathOf), 150, false), ['▎ Prompts disagree again  the other way: size-report.md won over CLAUDE.md   clear']],
-    ['better words', quietRows(wording(), quietText(wording(), false, pathOf), 70, true), ['▎ Better words  gitter.md · before any commit on develop…  q:  clear']],
+    ['a wording an earlier version filed', quietRows(wording(), quietText(wording(), false, pathOf), 70, true), ['▎ Suggested change  gitter.md · before any commit on…  q:  clear']],
     ['in a narrow window', quietRows(entry(), quietText(entry(), false, pathOf), 45, true), ['▎ Prompts disagree again', '▎ size-report.md won over', '▎ CLAUDE.md  q:  clear']],
   ])('the quiet line: %s', (_name, rows, expected) => { expect(lines(rows)).toEqual(expected); });
   const paths = (followed: string, ignored: string): PromptEntry => {
@@ -247,7 +247,7 @@ describe('the other places', () => {
     expect(rowWidth(rows[0]!)).toBeLessThanOrEqual(columns);
     expect(rows.flatMap((row) => row.filter(isPress).map((part) => part.press))).toEqual([{ does: 'open', id: each.id }]);
   });
-  it('better words keep their whole card beside a notice', () => {
+  it('a wording an earlier version filed keeps its whole card beside a notice', () => {
     expect(lines(cardRows(wording(), 70, pathOf, true))).toEqual(lines(cardRows(wording(), 70, pathOf, false)));
     expect(lines(cardRows(wording(), 70, pathOf, true))[2]).toBe('▎ before any commit on develop the brief states the branch and why');
   });
@@ -284,11 +284,23 @@ describe('the other places', () => {
     expect(presses(rows)).toContain('f:hand/wording');
     expect(lines(rows)).toContain('▎ f:  Have Claude fix it');
   });
+  it.each([
+    ['in plain words', '', '', ['▎ f:  Have Claude fix it', '▎ cannot be written here: in plain words']],
+    ['with exact words', 'the brief', 'the whole brief', ['▎ f:  Have Claude fix it', '▎ the whole brief', '▎ cannot be written here: in plain words']],
+  ])('an opened suggestion says the change, what it saves and what happened: %s', (_name, old, next, end) => {
+    const one = wording();
+    one.sides.wording = { ...one.sides.wording!, change: { old, new: next }, idea: { goal: 'The release is out.', friction: 'Two builds failed.', change: 'Name the branch rule once.', saves: 'two builds' } };
+    const rows = listParts({ entries: [one], open: 'e1', checks: { 'e1/wording': { isReady: false, why: 'in plain words' } }, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
+    expect(lines(rows).slice(4, -1)).toEqual(['▎ Suggested change  gitter.md', '▎ Name the branch rule once.', '▎ It would have saved: two builds', '▎ Met in: The release is out.', '▎ What happened: Two builds failed.', ...end]);
+    // A press waits until the plain words were on screen too.
+    expect(rows.flatMap((row) => row.filter(isPress)).find((part) => part.press.does === 'hand')).toMatchObject({ above: 4, below: end.length - 1 });
+    expect(listText([one], pathOf, 0, 0).split('\n')).toEqual(['Suggested change · met 1 time, just now', '  gitter.md: Name the branch rule once.', '    It would have saved: two builds', ...(old === '' ? [] : ['    - the brief', '    + the whole brief'])]);
+  });
   it('an opened entry of the list is the notice without its footer', () => {
     const rows = listParts({ entries: [entry()], open: 'e1', checks, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
     expect(lines(rows).slice(4, -1)).toEqual(lines(draw(120, 40)).slice(0, -2));
     const opened = listParts({ entries: [wording()], open: 'e1', checks: { 'e1/wording': { isReady: true, line: 2, real: 'z' } }, said: {}, columns: 120, now: 0, pathOf, unread: 0, isFocused: true, hasNotice: false }).map((part) => part.row);
-    expect(lines(opened).slice(4, -1)).toEqual(['▎ Better words  gitter.md:2', '▎ before any commit on develop the brief states the branch and why', '▎ f:  Fix gitter.md', '▎ the whole brief']);
+    expect(lines(opened).slice(4, -1)).toEqual(['▎ Suggested change  gitter.md:2', '▎ before any commit on develop the brief states the branch and why', '▎ f:  Fix gitter.md', '▎ the whole brief']);
   });
 });
 
@@ -380,7 +392,7 @@ it.each([
 it.each([
   ['a conflict filed with a screen', [{ id: 'e1', hasScreen: true }], entry(), true],
   ['one filed with no screen', [{ id: 'e1', hasScreen: false }], entry(), false],
-  ['better words', [{ id: 'e1', hasScreen: true }], entry({ kind: 'wording' }), false],
+  ['a suggested change', [{ id: 'e1', hasScreen: true }], entry({ kind: 'wording' }), false],
   ['a call whose entry is gone', [{ id: 'e2', hasScreen: true }], entry(), false],
   ['no call', [], entry(), false],
 ])('a reload keeps the list key for %s', (_name, calls, one, kept) => { expect(listKeyKept(calls, [one])).toBe(kept); });

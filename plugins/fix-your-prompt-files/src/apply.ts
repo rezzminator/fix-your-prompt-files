@@ -1,7 +1,7 @@
 import type { PromptCheck, PromptEntry, PromptPending, PromptSide, PromptSideName, PromptWritten } from '../contract';
 import { changeApplied, changePlace, changeUndone, changeWritten, isPromptFile, writtenState, type PromptPlace } from './change';
-import { holdsQuote } from './entries';
-import type { Drawn } from './node';
+import { holdsQuote, isPlain } from './entries';
+import { sideDrawn, type Drawn } from './node';
 import { backupPath, entryChange, entryRead, isMissing, isPassing, message, type Files } from './store';
 
 // What a press does to a prompt file, in this order: the file's bytes from before and a pending record are saved, the
@@ -38,6 +38,7 @@ type Ready = { isReady: true; line: number; real: string; place: PromptPlace; te
 export async function changeCheck(files: Files, side: PromptSide, shown: (path: string) => string): Promise<Ready | Extract<PromptCheck, { isReady: false }>> {
   const no = (why: string) => ({ isReady: false as const, why });
   if (side.blocked !== undefined) return no(side.blocked);
+  if (isPlain(side)) return no('the suggestion is in plain words, with no exact ones');
   if (side.path === undefined) return no(`no file found for “${side.source}”`);
   if (!isPromptFile(side.path)) return no('it is not a text file of prompts (.md, .mdc, .txt)');
   try {
@@ -174,9 +175,9 @@ export type PressAnswer = {
 
 type Plan = { real: string; text: string; version: number; next: string; at: number; written: PromptWritten };
 
-const differs = (drawn: Drawn | undefined, now: Drawn): boolean => drawn !== undefined && (drawn.path !== now.path || drawn.old !== now.old || drawn.new !== now.new);
+const differs = (drawn: Drawn | undefined, now: Drawn): boolean => drawn !== undefined && (drawn.path !== now.path || drawn.old !== now.old || drawn.new !== now.new || drawn.said !== now.said);
 
-const sideDiffers = (drawn: Drawn | undefined, side: PromptSide): boolean => differs(drawn, { path: side.path ?? '', old: side.change.old, new: side.change.new });
+const sideDiffers = (drawn: Drawn | undefined, side: PromptSide): boolean => differs(drawn, sideDrawn(side));
 
 async function writePlan(files: Files, entry: PromptEntry, ask: PressAsk & { what: 'write' }): Promise<Plan | { why: string } | { said: string }> {
   const side = entry.sides[ask.side];

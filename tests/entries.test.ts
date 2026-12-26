@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PromptEntry, PromptSide } from '../plugins/fix-your-prompt-files/contract';
-import { ENTRIES_CAP, entriesStale, entryAgain, entryIsGone, entryMet, entryNew, entryParse, type PromptFinding } from '../plugins/fix-your-prompt-files/src/entries';
+import { ENTRIES_CAP, entriesSorted, entriesStale, entryAgain, entryIsGone, entryMet, entryNew, entryParse, type PromptFinding } from '../plugins/fix-your-prompt-files/src/entries';
 
 const side = (path: string | undefined, order: string, old = order, over: Partial<PromptSide> = {}): PromptSide => ({ source: path ?? 'system prompt', ...(path === undefined ? {} : { path }), order, isQuoted: true, isOldFound: true, change: { old, new: 'better' }, ...over });
 const A = side('/w/a.md', 'every report is a Markdown file'), B = side('/w/b.md', 'write the list as plain text');
@@ -40,6 +40,23 @@ describe('a finding met again is the listed entry', () => {
   it.each(['fixed', 'gone'] as const)('is not a closed one: %s', (state) => { expect(entryMet([{ ...entry, state }], conflict)).toBeUndefined(); });
   it('counts, and keeps when it was first met', () => {
     expect(entryAgain({ ...entry, agent: 'Explore', isSeen: true }, { ...conflict, why: 'newer' }, 300)).toEqual({ ...entry, isSeen: true, why: 'newer', last: 300, times: 2 });
+  });
+});
+
+describe('a suggestion', () => {
+  const idea = (change: string, old = ''): PromptFinding => ({ kind: 'wording', why: '', sides: { wording: side('/w/a.md', `${change} It would have saved: x`, old, { idea: { goal: 'g', friction: 'f', change, saves: 'x' } }) } });
+  it.each<[string, PromptFinding, PromptFinding, boolean]>([
+    ['the same change, whatever it saved', idea('Name the folder.'), { ...idea('Name the folder.'), sides: { wording: { ...idea('Name the folder.').sides.wording!, order: 'else' } } }, true],
+    ['another change to one file', idea('Name the folder.'), idea('Drop step two.'), false],
+    ['the same words to replace', idea('Name the folder.', 'the old words'), idea('Say where.', 'the old words'), true],
+  ])('is met again by %s', (_name, listed, finding, isMet) => { expect(entryMet([entryNew('n', listed, 1)], finding) !== undefined).toBe(isMet); });
+  it('reads back as written, and one with a part missing is refused', () => {
+    const one = entryNew('n', idea('Name the folder.'), 1), { saves: _, ...part } = one.sides.wording!.idea!;
+    expect(entryParse(JSON.stringify(one))).toEqual(one);
+    expect(entryParse(JSON.stringify({ ...one, sides: { wording: { ...one.sides.wording, idea: part } } }))).toBeUndefined();
+  });
+  it("one reflection's entries stand in the order their ids were given", () => {
+    expect(entriesSorted(['z-1a', 'z-0b', 'z-2c'].map((id) => entryNew(id, idea(id), 5))).map((one) => one.id)).toEqual(['z-0b', 'z-1a', 'z-2c']);
   });
 });
 
