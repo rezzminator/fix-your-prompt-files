@@ -38,6 +38,7 @@ Or inside Claude Code: `/plugin install fix-your-prompt-files --marketplace rezz
 - Needs Claude Code 2.1.333 or later.
 - Update by hand: `claude plugin update fix-your-prompt-files@professor`. Remove: `claude plugin uninstall fix-your-prompt-files@professor`.
 - Sends nothing.
+- The install may end with `userConfig options not yet set`: nothing to do, every option has a default.
 
 ## Keys
 

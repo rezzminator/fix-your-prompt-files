@@ -52,7 +52,7 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 
 ## Sacred ground
 
-- **No push, tag or release without the owner's ask in that turn**: a green gate, a local commit or a finished task is not one.
+- **Every commit on `develop` or a work branch is pushed at once, unasked; no tag or release without the owner's ask in that turn**: a green gate, a pushed commit or a finished task is not one.
 - **`main` is release-only**: it moves only by merging the `develop → main` pull request, with a merge commit, never a squash, after `ci` passes; never a direct push.
 - **Nothing identifying ships**: no machine-absolute path, personal data or private project name in a tracked file, commit message or pull request body · guard `scripts/check-structure.mjs`
 - **Never start a chat through pfm's launcher**: a probe through it moves the owner's live Herdr chats; the bare binary under § Local only.
