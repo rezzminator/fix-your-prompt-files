@@ -15,8 +15,8 @@ const CALL = {
   fix_dropped: { old: 'a Markdown file.', new: 'a Markdown file, unless a command says otherwise.' }, fix_followed: { old: 'as plain text', new: 'as Markdown' },
 };
 const FIXED = RULE_TEXT.replace('a Markdown file.', 'a Markdown file, unless a command says otherwise.');
-const SCREEN = { text: "On the user's screen. Go on with the work, and open your final reply with one line that quotes neither order, since the plugin shows the user both: **Prompt conflict:** the two file names, and the one you followed." };
-const LISTED = "On the user's list. Go on with the work, and open your final reply with one line: **Prompt conflict:** the two prompts, what each orders, the one you followed.";
+const SCREEN = { text: "On the user's screen. Go on with the work, and name it in your final reply after the answer, in one line that quotes neither order, since the plugin shows the user both: **Prompt conflict:** the two file names, and the one you followed." };
+const LISTED = "On the user's list. Go on with the work, and name it in your final reply after the answer, in one line: **Prompt conflict:** the two prompts, what each orders, the one you followed.";
 
 let clock: MockClock;
 /** Files in memory, `RULE` a symbolic link to `REAL`; `surfaces` empty is a run with no screen. */
@@ -278,7 +278,7 @@ const IDEAS = [
 let reflections = 0;
 /** One reflect call; its row of the transcript is `reflect-{n}`. */
 const reflect = ($: Engine, suggestions: readonly Record<string, unknown>[] = IDEAS, over: Record<string, unknown> = {}) => $.tool.run({ tool: REFLECT, tool_use_id: `reflect-${reflections += 1}`, goal: 'The size report.', friction: 'The order was a guess, the folder a search.', suggestions, ...over } as never) as Promise<{ text?: string; deny?: string }>;
-const KEPT = "Kept on the user's list. End your final reply with **Prompt suggestions:** and one plain line for each: the prompt's file, the change, what it would have saved.";
+const KEPT = "Kept on the user's list. In your final reply, after the answer and before any closing line your other prompts ask for, put **Prompt suggestions:** and one plain line for each: the prompt's file, the change, what it would have saved.";
 
 describe('a reflection', () => {
   test('is one quiet line and one entry a suggestion, the costliest first, never the notice', async ($, on) => {
@@ -379,7 +379,7 @@ describe('a reflection', () => {
     expect(w.entries().map((entry) => entry.agent)).toEqual(['Explore', 'Explore', 'Explore', 'Explore']);
     const told = async () => ((await $.tool.call({ tool: 'Agent', tool_use_id: 't' } as never)) as { context?: string[] }).context ?? [];
     const [owed] = await told();
-    expect(owed).toBe(`Sub-agents met friction in their prompts, kept on the user's list. End your final reply with **Prompt suggestions:** and one plain line for each, your own among them, five at most, the costliest first: the prompt's file, the change, what it would have saved.\n- the Explore agent, ${RULE}: One. (a step)\n- the Explore agent, ${RULE}: Two. (a step)\n- the Explore agent, ${RULE}: Three. (a step)\n- 1 more: /prompt-files`);
+    expect(owed).toBe(`Sub-agents met friction in their prompts, kept on the user's list. In your final reply, after the answer and before any closing line your other prompts ask for, put **Prompt suggestions:** and one plain line for each, your own among them, five at most, the costliest first: the prompt's file, the change, what it would have saved.\n- the Explore agent, ${RULE}: One. (a step)\n- the Explore agent, ${RULE}: Two. (a step)\n- the Explore agent, ${RULE}: Three. (a step)\n- 1 more: /prompt-files`);
     await reflect($, four.slice(0, 1), { agentId: 'agent-1' });
     expect((await told()).filter((line) => line.startsWith('Sub-agents'))).toEqual([]);
   });
@@ -388,7 +388,8 @@ describe('a reflection', () => {
     const w = world(on);
     await start($);
     w.fault.write = () => 'deny';
-    expect((await reflect($)).text).toBe('The list could not be written. End your final reply with **Prompt suggestions:** and one plain line for each: the prompt\'s file, the change, what it would have saved.');
+    expect((await reflect($)).text).toBe('The list could not be written. In your final reply, after the answer and before any closing line your other prompts ask for, put **Prompt suggestions:** and one plain line for each: the prompt\'s file, the change, what it would have saved.');
+    expect((await flag($)).text).toBe('The list could not be written. Name what you meant to report in your final reply after the answer, in one line: the prompts, what each orders, the one you followed, the change that would mend it.');
   });
 });
 
@@ -423,7 +424,7 @@ describe('what the model is told', () => {
   test('the reflect line comes with the fifth result of a piece of work and each fiftieth, for loops offered the tool, until the work was reflected on', async ($, on) => {
     const w = world(on);
     await start($);
-    const REFLECT_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: When this piece of work is done, before your final reply, look back over all of it: did you have to correct, work around, repeat or find out something that a loaded prompt got wrong or left out, or run a step that served nothing? Then call \`${REFLECT}\` once, however well it ended. If it went smoothly, say nothing of this.`;
+    const REFLECT_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: When this piece of work is done, before your final reply, take the orders you followed from your loaded prompts one by one: which did you have to correct, work around, repeat, guess the meaning of, cut or bend your work to fit, or pay for in waiting or useless output, and what did you have to find out that one should have said? If there is any, call \`${REFLECT}\` once, however well the work ended. If it went smoothly, say nothing of this.`;
     /** Which of the next `n` results carry the line. */
     const at = async (n: number, agentId?: string, tool = 'Bash') => { const out: number[] = []; for (let i = 1; i <= n; i += 1) if (((await call($, tool, agentId)).context ?? []).includes(REFLECT_LINE)) out.push(i); return out; };
     const submit = (over: Record<string, unknown>) => $.prompt.submit({ text: 'x', wait: false, origin: { kind: 'composer' }, ...over } as never);
@@ -468,7 +469,58 @@ describe('what the model is told', () => {
     const main = await card($, 'call-main');
     for (const order of ORDERS) expect(main.text).toContain(order);
     const [owed] = (await call($, 'Agent')).context!;
-    expect(owed).toBe('The Explore agent met two loaded prompts that order opposite things: it followed /w/.claude/commands/size-report.md (“Write the list as plain text.”) and not /w/rules/reports.md (“Every report is a Markdown file.”). Open your final reply with one line saying so, starting **Prompt conflict:**');
+    expect(owed).toBe('The Explore agent met two loaded prompts that order opposite things: it followed /w/.claude/commands/size-report.md (“Write the list as plain text.”) and not /w/rules/reports.md (“Every report is a Markdown file.”). Name it in your final reply after the answer, in one line saying so, starting **Prompt conflict:**');
+  });
+
+  const OWN = '**Prompt suggestions:**', ENDS = 'nothing follows it but a status footer.', VERDICT = 'The system prompt, section "The Verdict"';
+  const ORDER = `End your final reply with ${OWN} and one plain line for each`;
+  for (const [name, over] of [
+    ['its result followed', { followed_source: 'fix-your-prompt-files reflect tool result', followed_order: ORDER, dropped_source: VERDICT, dropped_order: ENDS }],
+    ['its result dropped, the followed one a file', { followed_source: '/home-test/.claude/CLAUDE.md', followed_order: ENDS, dropped_source: 'fix-your-prompt-files plugin (reflect tool result)', dropped_order: 'and one plain line for each' }],
+    ["its tool's full name", { dropped_source: 'mcp__fix-your-prompt-files__reflect result' }],
+    ['its name in spaces and capitals', { followed_source: 'The Fix Your Prompt Files plugin' }],
+    ['its name with underscores', { dropped_source: 'fix_your_prompt_files' }],
+    ['its command', { dropped_source: '/fix-your-prompt-files:doctor' }],
+    ['its suggestions label under another source', { followed_source: 'a tool result', followed_order: ORDER }],
+    ['its conflict label under another source', { dropped_source: 'a tool result', dropped_order: 'Name it, starting **Prompt conflict:**' }],
+    ['a long quote of its look line under a file', { followed_source: '/home-test/.claude/CLAUDE.md', followed_order: 'do two of your loaded prompts order\nopposite things for this request' }],
+    ['a quote of its text with the other order left empty', { followed_source: 'fix-your-prompt-files plugin', dropped_order: '' }],
+  ] as const) {
+    test(`a flag naming this plugin's own instruction, ${name}, is not kept and shows nothing`, async ($, on) => {
+      const w = world(on);
+      await start($);
+      const said = (await flag($, { ...over, tool_use_id: 'call-own' })).text;
+      expect(said).toBe("Not kept: that side is this plugin's own instruction, which yields to every other prompt. Follow the other prompt, and leave this out of your reply.");
+      expect([w.entries().length, w.notes.length, (await look($)).buttons.length]).toEqual([0, 0, 0]);
+      for (const component of ['ToolUse', 'ToolResult']) {
+        const ui = await $.ui.mount({ plugin: 'fix-your-prompt-files', component, requestId: 'call-own', surface: 'terminal', viewport: { columns: 120, rows: 40 }, props: { tool: FLAG, tool_use_id: 'call-own', input: { ...CALL, ...over }, output: component === 'ToolResult' ? said : undefined, isRunning: false, isErrored: false, isInterrupted: false } } as never);
+        expect(((await ui.drawn()) as Drawn).props?.display).toBe('none');
+        await ui.unmount();
+      }
+    });
+  }
+
+  for (const [name, over] of [
+    ['two files of one project', { followed_source: '/tmp/shop/ws/CLAUDE.md', followed_order: 'A product is never sold below its `cost`.', dropped_source: '/tmp/shop/ws/.claude/commands/price-update.md', dropped_order: 'then put the new price into `shop/products.json`.' }],
+    ['a file inside a folder of that name', { dropped_source: '/home-test/plugins/fix-your-prompt-files/CLAUDE.md' }],
+    ['such a file by a relative path', { followed_source: 'plugins/fix-your-prompt-files/CLAUDE.md' }],
+    ['such a file under a home shorthand, spaces in its folder', { followed_source: '~/My Fix Your Prompt Files notes/CLAUDE.md' }],
+    ["an order that speaks of prompt suggestions without the plugin's label", { dropped_order: 'Prompt suggestions: none in a report.' }],
+    ["a user's file that orders where the plugin's labelled lines go", { dropped_order: 'Put the **Prompt suggestions:** lines last.' }],
+  ] as const) {
+    test(`a flag about ${name} is kept`, async ($, on) => {
+      const w = world(on);
+      await start($);
+      expect((await flag($, over)).text).toBe(SCREEN.text);
+      expect(w.entries().length).toBe(1);
+    });
+  }
+
+  test("a sub-agent's flag on this plugin's own instruction is not told to the main chat", async ($, on) => {
+    const w = world(on, { surfaces: [] });
+    await start($);
+    await flag($, { agentId: 'agent-1', followed_order: ORDER });
+    expect([w.entries().length, (await call($, 'Agent')).context?.filter((line) => line.includes('agent met'))]).toEqual([0, []]);
   });
 
   test('a call that names no source is refused', async ($, on) => {

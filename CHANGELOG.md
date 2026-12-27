@@ -6,7 +6,7 @@ Every release of fix-your-prompt-files. Versions follow [semantic versioning](ht
 
 ### Added
 
-- Prompt suggestions: at the end of a piece of work of several steps Claude looks back over it, and where a loaded prompt was wrong, left something out or ordered a step that served nothing, its reply ends with the changes it suggests, the costliest first. A suggestion may be of any kind (reword, add a fact, drop or move a step, change who does what) and stands on the list: with exact words one press writes it, in plain words one press hands it to Claude.
+- Prompt suggestions: at the end of a piece of work of several steps Claude looks back over it, and where a loaded prompt was wrong, left something out or ordered a step that served nothing, its reply holds, after the answer, the changes it suggests, the costliest first. A suggestion may be of any kind (reword, add a fact, drop or move a step, change who does what) and stands on the list: with exact words one press writes it, in plain words one press hands it to Claude.
 - A sub-agent's suggestions reach the main chat's reply, three at most at a time; the rest stand on the list.
 
 ### Changed

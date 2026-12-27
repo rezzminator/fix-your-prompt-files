@@ -17,7 +17,7 @@
 3. **Fixed.** One press writes the change, one more press takes it back. Where the plugin cannot write it, because the prompt has no file, its words are not found there exactly once, or the file cannot be safely written, the button reads `have Claude fix it`: the press hands the change to Claude in this chat and closes the entry.
 4. **One line in the transcript** where Claude met the conflict: the two files, and whether it is fixed by now. The orders are in the notice and the list; only a conflict reported with no screen attached keeps both in the transcript.
 5. **One quiet line** when a conflict you dismissed, fixed or handed to Claude turns up again, in any chat. Until then each new chat that meets it shows the notice again.
-6. **Prompt suggestions, quietly.** At the end of a piece of work of several steps, Claude looks back: an order it had to correct or work around, a fact it had to find out, a step that served nothing. If there was any, its reply ends with a few plain lines, the costliest first, each naming the file, the change and what it would have saved:
+6. **Prompt suggestions, quietly.** At the end of a piece of work of several steps, Claude looks back: an order it had to correct or work around, a fact it had to find out, a step that served nothing. If there was any, its reply holds, after the answer and before any closing line your other prompts ask for, a few plain lines, the costliest first, each naming the file, the change and what it would have saved:
 
    > **Prompt suggestions:**
    > - `CLAUDE.md`: say `make site`, not `make docs`, which is gone; it would have saved two failed runs.
@@ -83,7 +83,7 @@ A blank value counts as unset; any other value is logged and the default applies
 
 ## Sub-agents and headless runs
 
-A conflict a sub-agent meets shows in the main chat, with the agent named. Its prompt suggestions go to the list, not into its own report; the main chat is told the first three of what came in since its last step, and puts them with its own at the end of its reply, five at most. An agent whose tool list leaves the plugin's tools out reports nothing, and nothing breaks. With `claude -p` the final reply opens with a **Prompt conflict:** line and the list keeps the entry; `claude -p "/prompt-files"` prints the list.
+A conflict a sub-agent meets shows in the main chat, with the agent named. Its prompt suggestions go to the list, not into its own report; the main chat is told the first three of what came in since its last step, and puts them with its own after its answer, five at most. An agent whose tool list leaves the plugin's tools out reports nothing, and nothing breaks. With `claude -p` the final reply names it after the answer in a **Prompt conflict:** line and the list keeps the entry; `claude -p "/prompt-files"` prints the list.
 
 ## What it costs
 

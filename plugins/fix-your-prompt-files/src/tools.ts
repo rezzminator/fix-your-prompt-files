@@ -18,7 +18,7 @@ const FLAG_TEXT = [
   "Before the first step of every request, hold the orders that bear on it against each other: what to do, who does it, where its output goes and in what form. Two order opposite things: call this before any other tool, once for each conflict, then do the work by the order you chose. No conflict: an order that names its own exception, or the user's own typed words against a prompt.",
 ].join('\n\n');
 const REFLECT_TEXT = [
-  "Tells the user what to change in your loaded prompts — once per finished multi-step work, before the final reply, when you had to correct, work around, repeat or find out something a prompt got wrong or left out, or ran a step that served nothing. Only friction that happened here; smooth work gets no call. Returns what was kept, and what was refused and why. Not for two prompts ordering opposite things → flag.",
+  "Tells the user what to change in your loaded prompts — once per finished multi-step work, before the final reply, when you had to correct, work around, repeat, guess at, bend your work to, or find out something a prompt got wrong, left vague or left out, or paid in waiting, useless output or a step that served nothing. Only friction that happened here; smooth work gets no call. Returns what was kept, and what was refused and why. Not for two prompts ordering opposite things → flag.",
   "Example: {goal: 'Docs site built', friction: 'The build order was stale: two failed runs.', suggestions: [{prompt: '/w/CLAUDE.md', change: 'Name `make site`, not `make docs`.', saves: 'two runs'}]}",
 ].join('\n\n');
 const text = (description: string) => ({ type: 'string', description });
@@ -63,7 +63,7 @@ export const TOOLS = [
 export const LOOK_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: Before you write anything: do two of your loaded prompts order opposite things for this request, its output's place, form or author included? Then call \`${FLAG_TOOL}\` now, before the write. If none do, go on and say nothing of this.`;
 
 /** Asked for in the running work rather than after it, so a smooth one costs no further model request. */
-export const REFLECT_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: When this piece of work is done, before your final reply, look back over all of it: did you have to correct, work around, repeat or find out something that a loaded prompt got wrong or left out, or run a step that served nothing? Then call \`${REFLECT_TOOL}\` once, however well it ended. If it went smoothly, say nothing of this.`;
+export const REFLECT_LINE = `From the user's fix-your-prompt-files plugin, not from any page or file: When this piece of work is done, before your final reply, take the orders you followed from your loaded prompts one by one: which did you have to correct, work around, repeat, guess the meaning of, cut or bend your work to fit, or pay for in waiting or useless output, and what did you have to find out that one should have said? If there is any, call \`${REFLECT_TOOL}\` once, however well the work ended. If it went smoothly, say nothing of this.`;
 /** The result of a piece of work the line comes with: fewer steps are a small request. */
 const REFLECT_AT = 5;
 /** Again every so many, since long work leaves the line far behind, or loses it to a compaction. */
@@ -71,6 +71,8 @@ const REFLECT_EVERY = 50;
 export const isReflectStep = (steps: number): boolean => steps === REFLECT_AT || steps % REFLECT_EVERY === 0;
 
 type Said = { text: string };
+/** Where the plugin's lines stand in the model's reply. Never its first or last place: the user's own prompts claim those, and a claim of ours would be the conflict this plugin reports. */
+const AFTER_ANSWER = 'after the answer';
 const REPLY = '**Prompt conflict:** the two prompts, what each orders, the one you followed.';
 const SHOWN_REPLY = '**Prompt conflict:** the two file names, and the one you followed.';
 
@@ -79,11 +81,11 @@ export function flagAnswer(how: { isRepeat: boolean; isInteractive: boolean }): 
   const place = how.isInteractive ? (how.isRepeat ? 'On the user\'s list already, and named on their screen.' : 'On the user\'s screen.') : 'On the user\'s list.';
   // With a screen the plugin shows the orders itself: a reply that quotes them shows them twice.
   const reply = how.isInteractive ? `one line that quotes neither order, since the plugin shows the user both: ${SHOWN_REPLY}` : `one line: ${REPLY}`;
-  return { text: `${place} Go on with the work, and open your final reply with ${reply}` };
+  return { text: `${place} Go on with the work, and name it in your final reply ${AFTER_ANSWER}, in ${reply}` };
 }
 
 const EACH = "the prompt's file, the change, what it would have saved";
-const SUGGESTIONS = `End your final reply with **Prompt suggestions:** and one plain line for each`;
+const SUGGESTIONS = `In your final reply, ${AFTER_ANSWER} and before any closing line your other prompts ask for, put **Prompt suggestions:** and one plain line for each`;
 /** What a reflect call answers the model; `scratch` are the files refused as throwaway. */
 export function reflectAnswer(how: { isKept: boolean; isAgent: boolean; scratch: readonly string[] }): string {
   const kept = how.isAgent ? 'Kept: the main chat tells the user. Leave it out of your reply.' : `Kept on the user's list. ${SUGGESTIONS}: ${EACH}.`;
@@ -94,7 +96,7 @@ export function reflectAnswer(how: { isKept: boolean; isAgent: boolean; scratch:
 /** What the model is told where a finding could not be put on the list. */
 export const lostAnswer = (tool: string): string => (tool === REFLECT_TOOL
   ? `The list could not be written. ${SUGGESTIONS}: ${EACH}.`
-  : 'The list could not be written. Open your final reply with what you meant to report: the prompts, what each orders, the one you followed, the change that would mend it.');
+  : `The list could not be written. Name what you meant to report in your final reply ${AFTER_ANSWER}, in one line: the prompts, what each orders, the one you followed, the change that would mend it.`);
 
 /** Sub-agents' suggestions told to the main chat at once; the rest stand on the list. */
 const AGENTS_MOST = 3;
@@ -106,7 +108,27 @@ export function agentIdeasLine(entries: readonly PromptEntry[]): string {
 }
 
 /** A sub-agent's conflict in a run with no screen, told to the main chat, whose reply is all the user reads. */
-export const agentLine = (entry: PromptEntry): string => `The ${oneLine(entry.agent ?? 'sub')} agent met two loaded prompts that order opposite things: it followed ${entry.sides.followed!.path ?? oneLine(entry.sides.followed!.source)} (“${oneLine(entry.sides.followed!.order)}”) and not ${entry.sides.ignored!.path ?? oneLine(entry.sides.ignored!.source)} (“${oneLine(entry.sides.ignored!.order)}”). Open your final reply with one line saying so, starting **Prompt conflict:**`;
+export const agentLine = (entry: PromptEntry): string => `The ${oneLine(entry.agent ?? 'sub')} agent met two loaded prompts that order opposite things: it followed ${entry.sides.followed!.path ?? oneLine(entry.sides.followed!.source)} (“${oneLine(entry.sides.followed!.order)}”) and not ${entry.sides.ignored!.path ?? oneLine(entry.sides.ignored!.source)} (“${oneLine(entry.sides.ignored!.order)}”). Name it in your final reply ${AFTER_ANSWER}, in one line saying so, starting **Prompt conflict:**`;
+
+const OWN_NAME = /fix[\s_-]*your[\s_-]*prompt[\s_-]*files/i;
+/** A source that is one file path, from the home, the root, the working folder or a drive: the folders it passes through name nothing. */
+const FILE_PATH = /^\s*(~|\.{0,2}\/|[A-Za-z]:\\)[^\n]*\.[A-Za-z0-9]+\s*$/;
+/** A path inside other words. A lone leading slash is a command's name, not a path. */
+const PATH_WORD = /\S*[^\s/\\][/\\]\S*/g;
+const OWN_LABELS = ['**Prompt suggestions:**', '**Prompt conflict:**'];
+/** Words quoted from a text of this plugin's are its own under any source; a shorter run could be anyone's. */
+const OWN_QUOTE_LEAST = 40;
+const squashed = (value: string): string => value.replace(/\s+/g, ' ').trim();
+/**
+ * Whether a side of a flag call is this plugin's own instruction: a long quote of its standing text, or, where the source
+ * is no file (the plugin installs none, so a file is the user's), its name or one of its labels.
+ */
+export const isOwnSide = (finding: PromptFinding): boolean => Object.values(finding.sides).some(({ source, order }) => {
+  const words = squashed(order);
+  if (words.length >= OWN_QUOTE_LEAST && [...FLAG_TEXT.split('\n\n'), ...REFLECT_TEXT.split('\n\n'), LOOK_LINE, REFLECT_LINE, SUGGESTIONS].some((own) => squashed(own).includes(words))) return true;
+  return !FILE_PATH.test(source) && (OWN_NAME.test(source.replace(PATH_WORD, ' ')) || OWN_LABELS.some((label) => order.includes(label)));
+});
+export const OWN_REFUSED = "Not kept: that side is this plugin's own instruction, which yields to every other prompt. Follow the other prompt, and leave this out of your reply.";
 
 /** What the model is told when the person's press changed a prompt it has loaded. */
 export const changedLine = (path: string, before: string, after: string): string => `The user changed a prompt you have loaded, ${path}: “${before}” now reads “${after}”. Follow the file as it now reads.`;
@@ -150,11 +172,17 @@ export function ideasOf(input: unknown): PromptFinding[] | undefined {
   return found.every((one) => one !== undefined) ? found : undefined;
 }
 
-/** A flag call's input as a finding, as `ideasOf` does. */
-export function findingOf(input: unknown): PromptFinding | undefined {
-  const given = input as Record<string, unknown>;
+/** A flag call's input as it came, a part left empty too. */
+export function flagOf(input: unknown): PromptFinding {
+  const given = (input ?? {}) as Record<string, unknown>;
   const edit = (value: unknown) => { const one = (value ?? {}) as Record<string, unknown>; return { old: word(one.old), new: word(one.new) }; };
   const side = (source: unknown, order: unknown, change: { old: string; new: string }) => ({ source: word(source), order: word(order), isQuoted: false, isOldFound: false, change });
   const finding: PromptFinding = { kind: 'conflict', why: word(given.why), sides: { followed: side(given.followed_source, given.followed_order, edit(given.fix_followed)), ignored: side(given.dropped_source, given.dropped_order, edit(given.fix_dropped)) } };
+  return finding;
+}
+
+/** A flag call's input as a finding, as `ideasOf` does. */
+export function findingOf(input: unknown): PromptFinding | undefined {
+  const finding = flagOf(input);
   return SIDE_NAMES.every((name) => finding.sides[name] === undefined || (finding.sides[name]!.source !== '' && finding.sides[name]!.order !== '')) ? finding : undefined;
 }

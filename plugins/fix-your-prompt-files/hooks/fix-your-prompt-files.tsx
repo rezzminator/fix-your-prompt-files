@@ -11,7 +11,7 @@ import { checkKey, drawnKeys, fixLabel, KEYS, letterPress, listKeyKept, noticeKe
 import { isScratch, pathText, pluginsInstalled, promptFileCandidates, type PromptPlaces, type PromptPlugin } from '../src/prompt-files';
 import { entryChange, entryRead, isMissing, message, type Files } from '../src/store';
 import { listSweep, promptText } from '../src/sweep';
-import { agentIdeasLine, agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, handText, ideasOf, isReflectStep, LOOK_LINE, lostAnswer, REFLECT_LINE, REFLECT_TOOL, reflectAnswer, TOOLS } from '../src/tools';
+import { agentIdeasLine, agentLine, changedLine, findingOf, FLAG_TOOL, flagAnswer, flagOf, handText, ideasOf, isOwnSide, isReflectStep, LOOK_LINE, lostAnswer, OWN_REFUSED, REFLECT_LINE, REFLECT_TOOL, reflectAnswer, TOOLS } from '../src/tools';
 import { VERSION } from '../src/version';
 
 // Thin adapter: what is said, measured and decided lives in src/. The model reports through two tools, a conflict as it meets one and a reflection on finished work; each finding becomes
@@ -572,6 +572,12 @@ export const register: Register = (on, options) => {
         st.steps.set(agentId ?? '', { count: work?.count ?? 0, isDue: false, isDone: true });
         return { result: text, content: [{ type: 'text', text }] };
       }
+      // Before the empty-part check: a refused row would show the quoted instruction.
+      const given = flagOf(e);
+      if (isOwnSide(given)) {
+        plog(st, $, 'info', 'conflict-refused', "a conflict with the plugin's own instruction was not kept", 'tool.run', { sources: Object.values(given.sides).map((side) => side.source), agent: agentId });
+        return { result: OWN_REFUSED, content: [{ type: 'text', text: OWN_REFUSED }] };
+      }
       const finding = findingOf(e);
       if (finding === undefined) return { deny: 'A source or an order is empty: name both files and quote both orders.' };
       const isInteractive = (await $.session.surfaces()).length > 0;
@@ -693,6 +699,9 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== FLAG_TOOL && e.props.tool !== REFLECT_TOOL) return next(e);
+    // A refused call shows the person nothing, not even the engine's own row. Read from the call itself, so a first
+    // drawing, a reload and a resume all hide it.
+    if (e.props.tool === FLAG_TOOL && isOwnSide(flagOf(e.props.input))) { const { Box } = $.ui.resolve(e); return <Box display="none" />; }
     const card = await cardOf($, e.props.tool_use_id);
     if (card === undefined) return next(e);
     const ui = $.ui.resolve(e), { Box } = ui, columns = (e.viewport?.columns ?? FALLBACK_COLUMNS) - 4;
@@ -703,7 +712,7 @@ export const register: Register = (on, options) => {
   });
 
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    if ((e.props.tool !== FLAG_TOOL && e.props.tool !== REFLECT_TOOL) || (await cardOf($, e.props.tool_use_id)) === undefined) return next(e);
+    if ((e.props.tool !== FLAG_TOOL && e.props.tool !== REFLECT_TOOL) || (!JSON.stringify(e.props.output ?? '').includes(OWN_REFUSED) && (await cardOf($, e.props.tool_use_id)) === undefined)) return next(e);
     const { Box } = $.ui.resolve(e);
     return <Box display="none" />;
   });
