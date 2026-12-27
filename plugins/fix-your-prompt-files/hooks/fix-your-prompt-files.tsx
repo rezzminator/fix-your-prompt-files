@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code';
 import type { EngineInterface, Register, RenderElement } from 'claude-code';
 import type { PromptCall, PromptCheck, PromptEntry, PromptQuiet, PromptSide, PromptSideName } from '../contract';
+import { autoUpdateStart, type AutoUpdateIo } from '../src/auto-update';
 import { changeCheck, pressApply, pressHand, type PressAsk, type Report } from '../src/apply';
 import { entriesSorted, entryAgain, entryMet, entryNew, holdsQuote, SIDE_NAMES, statesQuote, type PromptFinding } from '../src/entries';
 import { cardRows, ideaRows, listParts, listText, quietRows, quietText, seenParts } from '../src/list';
@@ -501,10 +502,21 @@ function rowsDrawn(st: State, $: EngineInterface, ui: Ui, rows: readonly Row[], 
 /** The person's home and the working folder shorten a path everywhere it is shown. */
 const pathOf = (st: State) => (path: string): string => pathText(path, st);
 
+// The marketplace auto-update's engine, built here so no `$` crosses an import; $.env.get takes only a literal name.
+function autoUpdateIo($: EngineInterface): AutoUpdateIo {
+  return {
+    env: { xdgStateHome: () => $.env.get('XDG_STATE_HOME'), home: () => $.env.get('HOME'), configDir: () => $.env.get('CLAUDE_CONFIG_DIR'), disableAutoupdater: () => $.env.get('DISABLE_AUTOUPDATER') },
+    exists: (path) => $.fs.exists(path),
+    read: (path) => $.fs.read(path),
+    run: (argv, timeoutMs, stdin) => $.process.run(argv, stdin === undefined ? { timeoutMs } : { timeoutMs, stdin }),
+  };
+}
+
 export const register: Register = (on, options) => {
   const st: State = { listDir: '', cwd: '/', bandRows: Infinity, keys: drawnKeys(), hasListKey: false, toolsDue: TOOLS, isRetried: false, loaded: new Set(), looked: new Set(), offered: new Map(), steps: new Map(), ideas: [], told: new Set(), handing: new Set(), seen: new Map(), wrote: new Set(), drawn: '', movingUntil: 0, owed: [], work: Promise.resolve(), logWork: Promise.resolve(), logFailed: false };
 
   on('session.start', async ($, e, next) => {
+    autoUpdateStart(autoUpdateIo($), (level, event, msg, where, detail) => plog(st, $, level, event, msg, where, detail));
     try {
       const home = await $.env.get('HOME') ?? await $.env.get('USERPROFILE'), config = await $.env.get('CLAUDE_CONFIG_DIR'), temporary = await $.env.get('TMPDIR');
       if (home !== undefined) st.home = home.replace(/\/+$/, '');

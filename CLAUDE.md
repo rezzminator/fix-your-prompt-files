@@ -6,11 +6,11 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 
 # Vocabulary
 
-- marketplace: the repo root's listing, marketplace name `professor`; the plugin installs as `fix-your-prompt-files@professor` · `.claude-plugin/marketplace.json`
+- marketplace: the repo root's listing, marketplace name `fix-your-prompt-files`; the plugin installs as `fix-your-prompt-files@professor` from Professor's marketplace, `fix-your-prompt-files@fix-your-prompt-files` from this one · `.claude-plugin/marketplace.json`
 - plugin: everything that installs and nothing else, since the official plugin directory scans only this folder; its `tests/` is the one dev folder `claude plugin test` requires there · `plugins/fix-your-prompt-files/`
 - manifest: version and `userConfig` · `plugins/fix-your-prompt-files/.claude-plugin/plugin.json`
 - hooks module: the one module `hooks.json` loads, a thin adapter over `src/`, and the only code holding `$` · `plugins/fix-your-prompt-files/hooks/fix-your-prompt-files.tsx`
-- `src/`: every decision, wording and measurement, without `$`; what touches files takes the `Files` interface the hooks module hands in · `plugins/fix-your-prompt-files/src/`
+- `src/`: every decision, wording and measurement, without `$`; what touches files takes an interface the hooks module hands in, `Files` for prompt files and the list · `plugins/fix-your-prompt-files/src/`
 - tools: `flag` reports a conflict as it is met, `reflect` looks back once over finished work and suggests changes to the prompts that slowed it; the model finds both, the plugin finds none · `plugins/fix-your-prompt-files/src/tools.ts`
 - look line: the one line beside each request's first tool result, for each loop offered the flag tool (a sub-agent with no recorded offer gets none), naming the plugin and asking whether two loaded prompts conflict · `LOOK_LINE` in `plugins/fix-your-prompt-files/src/tools.ts`
 - reflect line: the line beside the fifth tool result of a loop's piece of work and every fiftieth (the next successful one where that call failed), for each loop offered the reflect tool, until that loop has called it; a sub-agent's whole run is one piece, and in the main chat a new request starts one, while a prompt added to a running turn, a background task's notification or a plugin's prompt does not · `REFLECT_LINE`, `isReflectStep` in `plugins/fix-your-prompt-files/src/tools.ts`, counted in the hooks module
@@ -57,7 +57,7 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - **Nothing identifying ships**: no machine-absolute path, personal data or private project name in a tracked file, commit message or pull request body · guard `scripts/check-structure.mjs`
 - **Never start a chat through pfm's launcher**: a probe through it moves the owner's live Herdr chats; the bare binary under § Local only.
 - **No prompt file is ever written without the user's press**: a press writes only the change drawn on screen, after the backup is saved and read back; the one write without a press puts the backup's bytes back over a pressed write that was cut short · guard `plugins/fix-your-prompt-files/tests/fix-your-prompt-files.test.tsx`
-- **The plugin sends nothing anywhere**: no network call, install count, auto-update or telemetry; the list and its backups hold the user's own prompt text.
+- **The plugin sends nothing anywhere**: no network call, install count or telemetry; the list and its backups hold the user's own prompt text.
 
 ## Git
 
@@ -73,6 +73,7 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - An entry changes only through `entryChange` (`plugins/fix-your-prompt-files/src/store.ts`), applied to what stands on disk at that moment: other chats, some on another plugin version, write the same list. A changed entry shape changes `PromptEntry` and `entryParse` together.
 - `$` is passed only to functions declared at the top level of the hooks module, always spelled `$.noun.event(...)`, and `$.env` names are string literals: Claude Code checks this statically and otherwise loads the module with zero hooks. `npm run validate:plugin` catches it.
 - Every option is also a variable `FIX_YOUR_PROMPT_FILES_{OPTION}`: variable > option (`pluginConfigs`, `/config`) > default; unset or blank is absent; a bad value is named in the log and the default applies. A new option adds its variable in `plugins/fix-your-prompt-files/src/options.ts`, its literal `$.env.get` in the hooks module, its `userConfig` key, its README row and its case in `tests/options.test.ts`.
+- At the first session start in a config directory the plugin turns on Claude Code's auto-update for its marketplace in `settings.json`, once: an `autoUpdate` the user set, before or after, stays · `plugins/fix-your-prompt-files/src/auto-update.ts`
 - Standalone: no Professor path, agent or wording in the plugin's code or a file it writes; credit only in the README and manifest. `npm run check:structure` fails `professor` or `pfm` in `plugins/fix-your-prompt-files/{hooks,src}/`.
 
 ## Branches and releases

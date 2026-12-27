@@ -27,6 +27,7 @@ finding-lost|FAIL|make the list folder writable; the finding was told in the rep
 list-dir-refused|WARN|give an absolute path or one starting with ~ in FIX_YOUR_PROMPT_FILES_LIST_DIR or the listDir option
 log-capped|WARN|lower the row rate; the writer moved the full file aside
 mark-failed|WARN|make the list folder writable; the prompt file was changed and undo still works
+marketplace-auto-update-failed|WARN|read the named cause; the next session start tries again
 pending-edited|WARN|compare the named file with its {id}.backup in the list folder
 pending-unsaved|WARN|make the list folder writable
 pending-unsettled|FAIL|check the named file against its {id}.backup in the list folder

@@ -1,0 +1,7 @@
+# fix-your-prompt-files
+
+> A Claude Code plugin: when two of your prompt files contradict each other, Claude shows both lines and a fix you accept with one key.
+
+- [For agents](README.md#for-agents): the install command, the oldest Claude Code it runs on, what it runs, writes and sends, how to check it loaded, how to remove it
+- [README](README.md): everything it does, and every option
+- [Changelog](CHANGELOG.md)

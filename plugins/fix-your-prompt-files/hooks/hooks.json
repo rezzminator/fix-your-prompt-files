@@ -1,1 +1,8 @@
-{ "modules": ["./fix-your-prompt-files.tsx"] }
+{
+  "modules": ["./fix-your-prompt-files.tsx"],
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "startup|resume", "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/old-claude-code.sh\" fix-your-prompt-files 2.1.333", "timeout": 10 }] }
+    ]
+  }
+}

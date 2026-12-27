@@ -29,17 +29,15 @@
 
 ## Install
 
-```text
-/plugin marketplace add rezzminator/professor
-/plugin install fix-your-prompt-files@professor
+```sh
+claude plugin install fix-your-prompt-files --marketplace rezzminator/professor
 ```
 
-Then start a new chat. Nothing to set up.
+Or inside Claude Code: `/plugin install fix-your-prompt-files --marketplace rezzminator/professor`. Then start a new chat, or type `/reload-plugins`. It keeps itself up to date.
 
-> **Early access.** This plugin is built on Claude Code's function hooks,
-> an early-access surface that may change between releases. It is tested on
-> Claude Code 2.1.353, the version CI pins: `CLAUDE_CODE_VERSION` in
-> [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
+- Needs Claude Code 2.1.333 or later.
+- Update by hand: `claude plugin update fix-your-prompt-files@professor`. Remove: `claude plugin uninstall fix-your-prompt-files@professor`.
+- Sends nothing.
 
 ## Keys
 
@@ -104,7 +102,22 @@ No network call, no telemetry. The list is one small JSON file per entry in `~/.
 - **It shows only conflicts that bear on the work in hand.** It does not audit your files.
 - **A prompt with no file** (a system prompt given on the command line) is named and quoted, but the plugin cannot write it: the press hands the change to Claude, who may find that no file holds it. Conflicts whose ignored prompt has no file and quotes the same order are one entry, whatever name it was given and whatever was followed instead; a part of a longer order counts from six words on. A loaded file that only quotes the order, as an exception to it does, is not taken for the prompt it came from.
 
+## For agents
+
+- Install: `claude plugin install fix-your-prompt-files --marketplace rezzminator/professor`. It ends with `✔ Successfully installed plugin: fix-your-prompt-files@professor (scope: user)`. Every option is optional.
+- Version: `claude --version` must print 2.1.333 or later; `claude update` fixes an older one.
+- Runs: a module inside Claude Code, with short `/bin/sh` commands for its files. Nothing of it keeps running once the chat ends.
+- Writes: `~/.local/state/fix-your-prompt-files/` (the list, logs), and a prompt file only after you press a button. Once, in `~/.claude/settings.json`, it turns on Claude Code's auto-update for the marketplace it came from (with `FORCE_AUTOUPDATE_PLUGINS=1` when Claude Code's own updater is off; switch it off in `/plugin` → Marketplaces).
+- Sends: nothing.
+- Check: `claude plugin list` shows `fix-your-prompt-files@professor` with `Status: ✔ enabled`; `/prompt-files` in a chat opens its list, empty at first.
+- Remove: `claude plugin uninstall fix-your-prompt-files@professor`. `~/.local/state/fix-your-prompt-files/` stays until you delete it.
+- `Cannot add marketplace "professor"` or `Marketplace "professor" is already added from a different source`: another repository was added under that name. `claude plugin marketplace remove professor` removes it, its plugins and their saved options; then run the install command again for each plugin.
+
 ## Development
+
+It is tested on
+Claude Code 2.1.353, the version CI pins: `CLAUDE_CODE_VERSION` in
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
 
 `make check` runs the tests, the type check, the plugin validation and the structure check. It needs Node and the `claude` command.
 
