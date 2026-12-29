@@ -2,7 +2,7 @@
 
 Every release of fix-your-prompt-files. Versions follow [semantic versioning](https://semver.org); each release is the `main` commit tagged `fix-your-prompt-files--v<version>`, with a GitHub release carrying the section below.
 
-## [Unreleased]
+## [0.2.0] — 2026-12-29
 
 ### Added
 
@@ -39,6 +39,7 @@ Every release of fix-your-prompt-files. Versions follow [semantic versioning](ht
 - A press that cannot claim its entry, and so writes nothing, leaves the bytes saved by an earlier press as they were.
 - A list save that fails after a write was given up is reported, and when the file had changed the press says to press again in a minute.
 - A press on an entry whose saved bytes cannot be read names the file and what to do, instead of saying `try again in a minute` for good.
+- A log writer no longer waits on a lock it already holds, which could hold every other log writer for up to 10 s.
 
 ## [0.1.1] — 2026-12-24
 

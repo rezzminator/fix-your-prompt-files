@@ -4,7 +4,7 @@
 
 **Claude Code reads your CLAUDE.md, rules, commands, skills, agents and memories. When two of them order opposite things, it picks one and says nothing. This plugin says it, in a short notice above the prompt, and fixes either file with one press, or hands the fix to Claude where it cannot write it. And when a longer piece of work ends, Claude tells you which of those files slowed it down, and what to change.**
 
-[![version](https://img.shields.io/badge/version-0.1.1-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
+[![version](https://img.shields.io/badge/version-0.2.0-blue)](CHANGELOG.md) [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Built with Professor](https://img.shields.io/badge/Built%20with-Professor-8A2BE2)](https://github.com/rezzminator/professor)
 
 <img src="assets/prompt-conflict.png" alt="The notice above the prompt, one amber bar down its left edge: Two prompts disagree; the followed file, its order and why; the ignored file and its order; a button for each fix with the changed words marked under it" width="900">
 
