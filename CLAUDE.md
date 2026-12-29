@@ -1,4 +1,4 @@
-# fix-your-prompt-files — a Claude Code function-hooks plugin: shows when two loaded prompt files order opposite things, and mends either with one press
+# fix-your-prompt-files — a Claude Code function-hooks plugin: shows when two loaded prompt files order opposite things, says after longer work which prompts slowed it down, and mends any of them with one press
 
 Public repository: every tracked file ships to whoever clones it, and a merge into `main` reaches every user's next plugin update. A press rewrites the user's own prompt files: a careless edit to that path loses their words. `README.md` is the behavioural spec.
 
@@ -6,19 +6,20 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 
 # Vocabulary
 
-- marketplace: the repo root's listing, marketplace name `professor`; the plugin installs as `fix-your-prompt-files@professor` · `.claude-plugin/marketplace.json`
+- marketplace: the repo root's listing, marketplace name `fix-your-prompt-files`; the plugin installs as `fix-your-prompt-files@professor` from Professor's marketplace, `fix-your-prompt-files@fix-your-prompt-files` from this one · `.claude-plugin/marketplace.json`
 - plugin: everything that installs and nothing else, since the official plugin directory scans only this folder; its `tests/` is the one dev folder `claude plugin test` requires there · `plugins/fix-your-prompt-files/`
 - manifest: version and `userConfig` · `plugins/fix-your-prompt-files/.claude-plugin/plugin.json`
 - hooks module: the one module `hooks.json` loads, a thin adapter over `src/`, and the only code holding `$` · `plugins/fix-your-prompt-files/hooks/fix-your-prompt-files.tsx`
-- `src/`: every decision, wording and measurement, without `$`; what touches files takes the `Files` interface the hooks module hands in · `plugins/fix-your-prompt-files/src/`
-- tools: `flag` reports a conflict, `improve` a better wording; the model finds both, the plugin finds none · `plugins/fix-your-prompt-files/src/tools.ts`
+- `src/`: every decision, wording and measurement, without `$`; what touches files takes an interface the hooks module hands in, `Files` for prompt files and the list · `plugins/fix-your-prompt-files/src/`
+- tools: `flag` reports a conflict as it is met, `reflect` looks back once over finished work and suggests changes to the prompts that slowed it; the model finds both, the plugin finds none · `plugins/fix-your-prompt-files/src/tools.ts`
 - look line: the one line beside each request's first tool result, for each loop offered the flag tool (a sub-agent with no recorded offer gets none), naming the plugin and asking whether two loaded prompts conflict · `LOOK_LINE` in `plugins/fix-your-prompt-files/src/tools.ts`
-- entry: one conflict or wording, one JSON file · `plugins/fix-your-prompt-files/contract.d.ts`, `plugins/fix-your-prompt-files/src/entries.ts`
+- reflect line: the line beside the fifth tool result of a loop's piece of work and every fiftieth (the next successful one where that call failed), for each loop offered the reflect tool, until that loop has called it; a sub-agent's whole run is one piece, and in the main chat a new request starts one, while a prompt added to a running turn, a background task's notification or a plugin's prompt does not · `REFLECT_LINE`, `isReflectStep` in `plugins/fix-your-prompt-files/src/tools.ts`, counted in the hooks module
+- entry: one conflict or one suggested change (kind `wording`), one JSON file · `plugins/fix-your-prompt-files/contract.d.ts`, `plugins/fix-your-prompt-files/src/entries.ts`
 - list: the directory of entries every chat on the machine shares, read afresh by a sweep that settles, closes and reopens them · `plugins/fix-your-prompt-files/src/store.ts`, `plugins/fix-your-prompt-files/src/sweep.ts`
-- side: one prompt of an entry with its change: `followed` and `ignored` for a conflict, `wording` alone for a wording · `plugins/fix-your-prompt-files/contract.d.ts`
-- notice: a new conflict drawn small above the prompt until dismissed · `plugins/fix-your-prompt-files/src/notice.ts`
-- quiet line: the one line a wording, or a conflict dismissed or fixed before, gets instead of a notice · `plugins/fix-your-prompt-files/src/list.ts`
-- press: the user's click or key on a button; a write or an undo runs `pressApply` · `plugins/fix-your-prompt-files/src/apply.ts`
+- side: one prompt of an entry with its change: `followed` and `ignored` for a conflict, `wording` alone for a suggested change, whose plain words stand in `idea` (absent on entries filed by 0.1.1), its change and saving again in `order`, the only plain words a chat on 0.1.1 shows · `plugins/fix-your-prompt-files/contract.d.ts`
+- notice: a new conflict drawn small above the prompt until dismissed or handed over · `plugins/fix-your-prompt-files/src/notice.ts`
+- quiet line: the one line a `reflect` call, or a conflict dismissed, fixed or handed over before, gets instead of a notice · `plugins/fix-your-prompt-files/src/list.ts`
+- press: the user's click or key on a button; a write or an undo runs `pressApply`; a side the plugin cannot write itself (no file, a suggestion that quotes no words to replace, or anything that keeps the write out: its words not found or found more than once, or a file that cannot be read or safely written) is handed over to Claude as a prompt by `pressHand`, the entry closing at once and opening again with the reason when the chat refuses the prompt or ends before taking it · `plugins/fix-your-prompt-files/src/apply.ts`
 - backup: the prompt file's bytes from before the last change, `{id}.backup` beside the entry · `plugins/fix-your-prompt-files/src/store.ts`
 - kit test: the function-hook test on the `claude plugin test` kit, driving presses and the shared list end to end · `plugins/fix-your-prompt-files/tests/fix-your-prompt-files.test.tsx`
 - unit tests: vitest, one file per concern · `tests/`
@@ -51,12 +52,12 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 
 ## Sacred ground
 
-- **No push, tag or release without the owner's ask in that turn**: a green gate, a local commit or a finished task is not one.
+- **Every commit on `develop` or a work branch is pushed at once, unasked; no tag or release without the owner's ask in that turn**: a green gate, a pushed commit or a finished task is not one.
 - **`main` is release-only**: it moves only by merging the `develop → main` pull request, with a merge commit, never a squash, after `ci` passes; never a direct push.
 - **Nothing identifying ships**: no machine-absolute path, personal data or private project name in a tracked file, commit message or pull request body · guard `scripts/check-structure.mjs`
 - **Never start a chat through pfm's launcher**: a probe through it moves the owner's live Herdr chats; the bare binary under § Local only.
 - **No prompt file is ever written without the user's press**: a press writes only the change drawn on screen, after the backup is saved and read back; the one write without a press puts the backup's bytes back over a pressed write that was cut short · guard `plugins/fix-your-prompt-files/tests/fix-your-prompt-files.test.tsx`
-- **The plugin sends nothing anywhere**: no network call, install count, auto-update or telemetry; the list and its backups hold the user's own prompt text.
+- **The plugin sends nothing anywhere**: no network call, install count or telemetry; the list and its backups hold the user's own prompt text.
 
 ## Git
 
@@ -66,12 +67,13 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 ## Code
 
 - A new behaviour lands in `plugins/fix-your-prompt-files/src/` with its test, in `tests/` or the kit test, watched failing first; the hooks module only wires events to it.
-- The tools' names, order, descriptions and input schemas are constants, the same in every chat: they stand in the prompt cache ahead of everything else, so a path, count, date or setting in them rewrites that whole prefix. What one request is told goes at the end of the conversation, as the look line does.
-- The wording of the two tool descriptions and the look line is measured by live runs: it changes only with a new measurement, and the same commit updates the README's figures (§ What it costs, § What it cannot do).
+- The tools' names, order, descriptions and input schemas are constants, the same in every chat: they stand in the prompt cache ahead of everything else, so a path, count, date or setting in them rewrites that whole prefix. What one request is told goes at the end of the conversation, as the look line and the reflect line do.
+- The wording of the two tool descriptions, the look line and the reflect line is measured by live runs: it changes only with a new measurement, and the same commit updates the README's figures (§ What it costs, § What it cannot do).
 - A prompt file is written only by `plugins/fix-your-prompt-files/src/apply.ts`, conditional on the version it read; a write or undo button carries the change it is drawn under as `drawn`, and a press whose file or words differ from it writes nothing.
 - An entry changes only through `entryChange` (`plugins/fix-your-prompt-files/src/store.ts`), applied to what stands on disk at that moment: other chats, some on another plugin version, write the same list. A changed entry shape changes `PromptEntry` and `entryParse` together.
 - `$` is passed only to functions declared at the top level of the hooks module, always spelled `$.noun.event(...)`, and `$.env` names are string literals: Claude Code checks this statically and otherwise loads the module with zero hooks. `npm run validate:plugin` catches it.
 - Every option is also a variable `FIX_YOUR_PROMPT_FILES_{OPTION}`: variable > option (`pluginConfigs`, `/config`) > default; unset or blank is absent; a bad value is named in the log and the default applies. A new option adds its variable in `plugins/fix-your-prompt-files/src/options.ts`, its literal `$.env.get` in the hooks module, its `userConfig` key, its README row and its case in `tests/options.test.ts`.
+- At the first session start in a config directory the plugin turns on Claude Code's auto-update for its marketplace in `settings.json`, once: an `autoUpdate` the user set, before or after, stays · `plugins/fix-your-prompt-files/src/auto-update.ts`
 - Standalone: no Professor path, agent or wording in the plugin's code or a file it writes; credit only in the README and manifest. `npm run check:structure` fails `professor` or `pfm` in `plugins/fix-your-prompt-files/{hooks,src}/`.
 
 ## Branches and releases

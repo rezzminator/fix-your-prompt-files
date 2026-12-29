@@ -120,6 +120,16 @@ export function pluginsInstalled(record: string, cwd: string): PromptPlugin[] {
   return [...dirs].flatMap(([name, found]) => [...found].map((dir): PromptPlugin => ({ name, dir, ...(found.size > 1 ? { isDoubtful: true as const } : {}) })));
 }
 
+/** The folders a machine empties by itself. */
+const TEMPORARY = ['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp', '/var/folders', '/private/var/folders'];
+
+/** Whether the file is a throwaway one: in a temporary folder, and neither in the project worked in nor a file the chat
+ * loaded by itself. `temporary` is the machine's own such folder. */
+export function isScratch(source: string, places: Pick<PromptPlaces, 'cwd' | 'loaded'>, temporary?: string): boolean {
+  const path = plainPath(source.trim()), isIn = (dir: string): boolean => path.startsWith(`${plainPath(dir)}/`);
+  return [...TEMPORARY, ...(temporary?.startsWith('/') === true ? [temporary] : [])].some(isIn) && !isIn(places.cwd) && !places.loaded.some((one) => plainPath(one) === path);
+}
+
 /** Whether the file belongs to an installed plugin, whose next update writes over it. */
 export const isPluginCopy = (path: string): boolean => path.includes('/plugins/cache/');
 

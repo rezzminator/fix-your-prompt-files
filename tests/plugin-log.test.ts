@@ -231,6 +231,21 @@ describe('plugin log writer', () => {
     expect((await readdir(dir)).sort()).toEqual(['.lock.released', 'info.jsonl']);
   });
 
+  it('a writer whose lock is taken mid-batch and put back holding its own token goes on at once', async () => {
+    const dir = await fresh();
+    const lock = join(dir, '.lock');
+    await writeFile(join(dir, 'info.jsonl'), row('zero'));
+    // The rotation check's wc is the moment a racing breaker moves this writer's lock aside; its put-back lands during the one wait.
+    const sleep = await fakeSleep(`/bin/cp "\${0%/*}/own" '${lock}'`);
+    await writeFile(join(sleep.bin, 'wc'), `#!/bin/sh\n/bin/cp '${lock}' "\${0%/*}/own"\nprintf '%s %s b9\\n' ${process.pid} ${nowEpoch()} > '${lock}'\nexec /usr/bin/wc "$@"\n`);
+    await chmod(join(sleep.bin, 'wc'), 0o755);
+    const out = await nodeIo({ path: sleep.bin }).run(appendArgv(dir, 'p', '1.2.3', { epoch: nowEpoch(), id: 'b1', over: ['info.jsonl'] }, [row('one'), row('two')]), '/');
+    expect([out.exitCode, out.stderr]).toEqual([0, '']);
+    expect(await sleep.slept()).toBe(1);
+    expect(await lines(join(dir, 'info.jsonl'))).toEqual(['zero', 'one', 'two']);
+    expect((await readdir(dir)).sort()).toEqual(['.lock.released', 'info.jsonl']);
+  });
+
   it('a writer whose mid-batch re-claim times out appends the rest unlocked: no row is written twice', async () => {
     const dir = await fresh();
     const lock = join(dir, '.lock');

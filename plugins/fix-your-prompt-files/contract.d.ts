@@ -1,13 +1,25 @@
 /** The smallest change that ends the trouble: `old` stands word for word in the file, `new` takes its place. */
 export type PromptChange = { old: string; new: string };
 
+/** What a reflection says about one prompt, in the model's own words. */
+export type PromptIdea = {
+  /** The user's goal in the work it was met in. */
+  goal: string;
+  /** What the prompts made slower or worse there, and what that cost. */
+  friction: string;
+  /** The change, in plain words. */
+  change: string;
+  /** What it would have saved there. */
+  saves: string;
+};
+
 /** One prompt of a finding: what the model called it, the file that is, and what it orders. */
 export type PromptSide = {
   /** The name or path the model gave. */
   source: string;
   /** The file, absolute; absent when no file was found for `source`. */
   path?: string;
-  /** Its order as quoted; for a badly worded prompt, what its words cost. */
+  /** Its order as quoted; for a suggestion, the whole of it in one text, which is all an earlier version shows. */
   order: string;
   /** The quoted order stands in the file, so its disappearance closes the entry. */
   isQuoted: boolean;
@@ -17,7 +29,10 @@ export type PromptSide = {
   real?: string;
   /** Why no press may write this side, whatever the file holds. */
   blocked?: string;
+  /** Both texts empty for a suggestion in plain words alone. */
   change: PromptChange;
+  /** Absent for a conflict's side, and for a wording an earlier version filed. */
+  idea?: PromptIdea;
 };
 
 /** Which prompt of a finding: the one the chat followed, the one it did not, or the only one there is. */
@@ -51,13 +66,14 @@ export type PromptPending = {
 export type PromptEntry = {
   version: 1;
   id: string;
+  /** `wording`: a suggested change to one prompt. */
   kind: 'conflict' | 'wording';
   /** Milliseconds since the epoch: first met, last met. */
   first: number;
   last: number;
   /** How often chats met it. */
   times: number;
-  /** The person dismissed it or fixed it: met again, it is one quiet line. */
+  /** The person dismissed it, fixed it or handed it to Claude: met again, it is one quiet line. */
   isSeen: boolean;
   /** Why the followed prompt won; empty for a wording. */
   why: string;
@@ -65,7 +81,8 @@ export type PromptEntry = {
   sides: Partial<Record<PromptSideName, PromptSide>>;
   /** The type of the sub-agent that met it; absent for the main chat. */
   agent?: string;
-  state: 'open' | 'fixed' | 'gone';
+  /** `handed`: the person's press gave the fix to Claude; met again, it is open again. */
+  state: 'open' | 'fixed' | 'gone' | 'handed';
   written?: PromptWritten;
   pending?: PromptPending;
   /** Fixed, but the written words no longer stand as they were written. */
@@ -77,8 +94,11 @@ export type PromptCheck =
   | { isReady: true; line: number; real: string }
   | { isReady: false; why: string };
 
-/** One line above the prompt that a repeat or a better wording earns. */
+/** One line above the prompt that a repeat or a reflection earns. */
 export type PromptQuiet = { id: string; text: string };
+
+/** The entry a call filed, whether the chat had a screen to show it on then, and a reflection's further entries. */
+export type PromptCall = { id: string; hasScreen: boolean; more?: string[] };
 
 declare module 'claude-code' {
   interface PluginState {
@@ -98,8 +118,8 @@ declare module 'claude-code' {
       unread: number;
       /** What the last press came to, by entry. */
       said: Record<string, string>;
-      /** The entry each flag call filed, by tool_use_id, for its card in the transcript. */
-      calls: Record<string, string>;
+      /** What each call filed, by tool_use_id, for its card in the transcript. */
+      calls: Record<string, PromptCall>;
     };
   }
 }

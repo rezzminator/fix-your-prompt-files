@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPluginCopy, pathText, pluginsInstalled, promptFileCandidates } from '../plugins/fix-your-prompt-files/src/prompt-files';
+import { isPluginCopy, isScratch, pathText, pluginsInstalled, promptFileCandidates } from '../plugins/fix-your-prompt-files/src/prompt-files';
 
 const places = { cwd: '/w/app', home: '/h', config: '/h/.claude', plugins: [{ name: 'acme', dir: '/p/acme' }], loaded: ['/h/.claude/rules/deep/style.md'] };
 
@@ -49,3 +49,17 @@ it.each([
 ])('%s', (_name, installs, expected) => { expect(pluginsInstalled(JSON.stringify({ plugins: { 'acme@shop': installs } }), '/w/app')).toEqual(expected); });
 it.each([['/h/.claude/plugins/cache/shop/acme/1.0.0/a.md', true], ['/w/plugins/a.md', false]])('%s is a plugin copy: %s', (path, expected) => { expect(isPluginCopy(path)).toBe(expected); });
 it.each([['/w/app/a/b.md', 'a/b.md'], ['/h/x.md', '~/x.md'], ['/w/apple/x.md', '/w/apple/x.md']])('%s is shown as %s', (path, shown) => { expect(pathText(path, places)).toBe(shown); });
+const checkout = { cwd: '/w', loaded: ['/tmp/kept/CLAUDE.md'] };
+it.each<[string, string, Parameters<typeof isScratch>[1], string | undefined, boolean]>([
+  ['a file in /tmp', '/tmp/x/brief.md', checkout, undefined, true],
+  ['one reached through dots', '/w/../tmp/brief.md', checkout, undefined, true],
+  ['a folder whose name only starts so', '/tmpfiles/brief.md', checkout, undefined, false],
+  ['a project file', '/w/CLAUDE.md', checkout, undefined, false],
+  ['a file the chat loaded by itself', '/tmp/kept/CLAUDE.md', checkout, undefined, false],
+  ['one loaded under a path with dots', '/tmp/kept/CLAUDE.md', { cwd: '/w', loaded: ['/tmp/x/../kept/CLAUDE.md'] }, undefined, false],
+  ['a project that stands in /tmp', '/tmp/p/a.md', { cwd: '/tmp/p', loaded: [] }, undefined, false],
+  ['a file beside that project', '/tmp/q/a.md', { cwd: '/tmp/p', loaded: [] }, undefined, true],
+  ["the machine's own folder", '/scratch/a.md', checkout, '/scratch/', true],
+  ['no folder of its own', '/scratch/a.md', checkout, '', false],
+  ['a name with no file', 'the release command', checkout, undefined, false],
+])('a throwaway file: %s', (_name, source, at, temporary, expected) => { expect(isScratch(source, at, temporary)).toBe(expected); });

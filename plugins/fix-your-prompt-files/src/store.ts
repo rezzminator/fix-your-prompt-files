@@ -6,7 +6,7 @@ import { entryParse } from './entries';
 
 /** The file system as these modules use it; the hooks module hands in the engine's. */
 export type Files = {
-  stat: (path: string, options?: { resolve: true }) => Promise<{ kind: string; size: number; version?: number; realPath?: string }>;
+  stat: (path: string, options?: { resolve: true }) => Promise<{ kind: string; size: number; mtimeMs?: number; version?: number; realPath?: string }>;
   list: (dir: string) => Promise<readonly { name: string; kind: string }[]>;
   read: (path: string) => Promise<string>;
   readBytes: (path: string) => Promise<Uint8Array>;
@@ -26,6 +26,8 @@ export function message(error: unknown): string {
   return String(failure.message ?? failure.kind ?? error);
 }
 export const isMissing = (error: unknown): boolean => /ENOENT|ENOTDIR/.test(message(error));
+/** A failure that ends by itself: the same call may work a moment later. */
+export const isPassing = (error: unknown): boolean => /EAGAIN|EBUSY|EINTR|EMFILE|ENFILE|ETIMEDOUT/.test(message(error));
 
 export const entryPath = (dir: string, id: string): string => `${dir}/${id}.json`;
 /** A prompt file's bytes from before the last change to it, kept as long as the entry. */
