@@ -29,7 +29,6 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 - doctor: read-only health lines from the plugin log and the options · `plugins/fix-your-prompt-files/libexec/doctor`
 - screenshots: the README's pictures of the notice · `assets/`
 - CI: `ci.yml` the one check, `check.yml` the same `check` job on demand, `publish.yml` the release · `.github/workflows/`
-- gitter: the one git writer · `.claude/agents/gitter.md`
 
 # Runtime
 
@@ -61,7 +60,6 @@ Where Vocabulary or Runtime disagrees with the code on a path, command or conven
 
 ## Git
 
-- Git writes go through gitter.
 - Every change lands on `develop`, by a commit or a pull request; never force-push or delete `develop`.
 
 ## Code
